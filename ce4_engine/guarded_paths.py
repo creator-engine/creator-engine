@@ -1,26 +1,44 @@
 """Host-Controller-only Guarded Paths & 3-Lane Merge Classifier.
 
-Hard-stop security invariant:
-- ALWAYS loads `guarded-paths.yaml` from git `base_sha` (`git show <base_sha>:guarded-paths.yaml`),
-  NEVER from a PR head or working tree.
-- Supports semantic escalation (`critic_owner_approval_required=True`) so a critic flagging
-  a risk cannot simultaneously pass auto-merge.
-- Detects dual-review critical domains (migrations, auth, rbac, billing, security, launch_invariants, brokers).
-- Validates explicit cross-repo `deploy-contracts.yaml` when present.
+Hard-stop security invariants:
+- ALWAYS reads `guarded-paths.yaml` from a validated 40-hex git `base_sha`
+  (`git show <base_sha>:guarded-paths.yaml`), NEVER from PR head or working tree.
+- Derives diff facts (`changed_files`, `diff_lines`, `edited_or_deleted_existing_tests`,
+  `diff_sha256`) DIRECTLY from git (`git diff <base_sha>..<head_sha>`), NEVER trusting
+  caller-asserted diff summaries.
+- Uses dotfile-safe recursive `matches_glob` (Python 3.14 `full_match`), so `.github/**`,
+  `.claude/**`, `.codex/**`, `tools/*broker*/**`, and nested `**/auth/**` / `**/migrations/**`
+  all match reliably.
+- Semantic escalation (`critic_owner_approval_required=True`) promotes any change to `lane_2_guarded`.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+import hashlib
+from pathlib import Path
 import subprocess
 from typing import Any
 
 import yaml
 
+from ce4_engine._paths import matches_glob, normalize_repo_relpath, require_hex40_sha
+
 
 class GuardedPolicyError(RuntimeError):
-    """Raised when base_sha guarded-paths.yaml cannot be read or parsed."""
+    """Raised when base_sha guarded-paths.yaml or git diff facts cannot be verified."""
+
+
+@dataclass(frozen=True)
+class GitDiffFacts:
+    base_sha: str
+    head_sha: str
+    changed_files: tuple[str, ...]
+    added_files: tuple[str, ...]
+    modified_or_deleted_files: tuple[str, ...]
+    edited_or_deleted_existing_tests: tuple[str, ...]
+    diff_lines: int
+    diff_sha256: str
 
 
 @dataclass(frozen=True)
@@ -34,40 +52,117 @@ class LaneDecision:
     reasons: tuple[str, ...]
 
 
-def _matches_glob(rel_path: str, pattern: str) -> bool:
-    norm = rel_path.strip().lstrip("./").replace("\\", "/")
-    p = PurePosixPath(norm)
-    # Match root-level patterns like "*.py" ONLY at root, and "**" globs anywhere
-    if "/" not in pattern and not pattern.startswith("**/"):
-        return "/" not in norm and p.match(pattern)
-    if pattern.endswith("/**"):
-        prefix = pattern[:-3]
-        if norm == prefix or norm.startswith(prefix + "/"):
-            return True
-    if pattern.startswith("**/"):
-        suffix = pattern[3:]
-        if p.name == suffix or p.match(suffix):
-            return True
-    return p.match(pattern)
+def _is_existing_test_path(rel_path: str) -> bool:
+    norm = normalize_repo_relpath(rel_path)
+    name = Path(norm).name
+    return (
+        norm.startswith("tests/")
+        or "/tests/" in norm
+        or name.startswith("test_")
+        or name.endswith(("_test.py", "_test.go", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
+    )
 
 
-def load_guarded_policy_from_base_sha(repo_path: str | Path, base_sha: str, policy_relpath: str = "guarded-paths.yaml") -> dict[str, Any]:
-    """Read guarded-paths.yaml strictly from git object `<base_sha>:guarded-paths.yaml`."""
-    if not base_sha or any(ch.isspace() for ch in base_sha) or base_sha.startswith("-"):
-        raise GuardedPolicyError(f"invalid base_sha={base_sha!r}")
+def compute_git_diff_facts(repo_path: str | Path, *, base_sha: str, head_sha: str) -> GitDiffFacts:
+    """Derive tamper-proof diff facts directly from git between 40-hex base_sha and head_sha."""
+    base = require_hex40_sha(base_sha, label="base_sha")
+    head = require_hex40_sha(head_sha, label="head_sha")
+    repo = str(repo_path)
+
+    # Verify base_sha is an ancestor of head_sha (prevents arbitrary base spoofing)
+    anc = subprocess.run(
+        ["git", "-C", repo, "merge-base", "--is-ancestor", base, head],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if anc.returncode != 0:
+        raise GuardedPolicyError(f"base_sha {base} is not an ancestor of head_sha {head}")
+
+    ns = subprocess.run(
+        ["git", "-C", repo, "diff", "--name-status", "--no-renames", f"{base}..{head}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ns.returncode != 0:
+        raise GuardedPolicyError(f"git diff --name-status failed: {ns.stderr.strip()}")
+
+    changed: list[str] = []
+    added: list[str] = []
+    mod_or_del: list[str] = []
+    for line in ns.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0].strip()
+        rel = normalize_repo_relpath(parts[-1])
+        changed.append(rel)
+        if status == "A":
+            added.append(rel)
+        else:
+            mod_or_del.append(rel)
+
+    num = subprocess.run(
+        ["git", "-C", repo, "diff", "--numstat", f"{base}..{head}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if num.returncode != 0:
+        raise GuardedPolicyError(f"git diff --numstat failed: {num.stderr.strip()}")
+    diff_lines = 0
+    for line in num.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            ins = int(parts[0]) if parts[0].isdigit() else 100
+            dels = int(parts[1]) if parts[1].isdigit() else 100
+            diff_lines += ins + dels
+
+    patch = subprocess.run(
+        ["git", "-C", repo, "diff", f"{base}..{head}"],
+        capture_output=True,
+        check=False,
+    )
+    if patch.returncode != 0:
+        raise GuardedPolicyError("git diff patch generation failed")
+    diff_sha256 = hashlib.sha256(patch.stdout).hexdigest()
+
+    edited_tests = tuple(sorted(p for p in mod_or_del if _is_existing_test_path(p)))
+    return GitDiffFacts(
+        base_sha=base,
+        head_sha=head,
+        changed_files=tuple(sorted(set(changed))),
+        added_files=tuple(sorted(set(added))),
+        modified_or_deleted_files=tuple(sorted(set(mod_or_del))),
+        edited_or_deleted_existing_tests=edited_tests,
+        diff_lines=diff_lines,
+        diff_sha256=diff_sha256,
+    )
+
+
+def load_guarded_policy_from_base_sha(
+    repo_path: str | Path,
+    base_sha: str,
+    policy_relpath: str = "guarded-paths.yaml",
+) -> dict[str, Any]:
+    """Read guarded-paths.yaml strictly from 40-hex git object `<base_sha>:guarded-paths.yaml`."""
+    base = require_hex40_sha(base_sha, label="base_sha")
     proc = subprocess.run(
-        ["git", "-C", str(repo_path), "show", f"{base_sha}:{policy_relpath}"],
+        ["git", "-C", str(repo_path), "show", f"{base}:{policy_relpath}"],
         capture_output=True,
         text=True,
         check=False,
     )
     if proc.returncode != 0:
         raise GuardedPolicyError(
-            f"failed to read {policy_relpath} from protected base_sha={base_sha!r}: {proc.stderr.strip()}"
+            f"failed to read {policy_relpath} from protected base_sha={base!r}: {proc.stderr.strip()}"
         )
     parsed = yaml.safe_load(proc.stdout)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("guarded_globs"), list):
-        raise GuardedPolicyError(f"malformed {policy_relpath} at base_sha={base_sha!r}")
+        raise GuardedPolicyError(f"malformed {policy_relpath} at base_sha={base!r}")
     return parsed
 
 
@@ -80,6 +175,7 @@ def classify_change_from_policy(
     critic_owner_approval_required: bool = False,
 ) -> LaneDecision:
     """Classify a PR diff into Lane 0 / Lane 1 / Lane 2 using host-loaded base_sha policy."""
+    base = require_hex40_sha(base_sha, label="base_sha")
     guarded_globs = [str(g) for g in policy.get("guarded_globs", [])]
     exceptions = [str(g) for g in policy.get("unguarded_exceptions", [])]
     dual_globs = [
@@ -91,15 +187,15 @@ def classify_change_from_policy(
     lane0_max_files = int(lane0_cfg.get("max_changed_files", 3))
     lane0_max_lines = int(lane0_cfg.get("max_diff_lines", 40))
 
-    norm_files = sorted({f.strip().lstrip("./").replace("\\", "/") for f in changed_files if f.strip()})
+    norm_files = sorted({normalize_repo_relpath(f) for f in changed_files if f.strip()})
     guarded_hits: list[str] = []
     dual_hits: list[str] = []
     for path in norm_files:
-        if any(_matches_glob(path, ex) for ex in exceptions):
+        if any(matches_glob(path, ex) for ex in exceptions):
             continue
-        if any(_matches_glob(path, g) for g in guarded_globs):
+        if any(matches_glob(path, g) for g in guarded_globs):
             guarded_hits.append(path)
-        if any(_matches_glob(path, g) for g in dual_globs):
+        if any(matches_glob(path, g) for g in dual_globs):
             dual_hits.append(path)
 
     reasons: list[str] = []
@@ -113,7 +209,7 @@ def classify_change_from_policy(
     if guarded_hits or critic_owner_approval_required:
         return LaneDecision(
             lane="lane_2_guarded",
-            base_sha=base_sha,
+            base_sha=base,
             guarded_hits=tuple(guarded_hits),
             dual_review_hits=tuple(dual_hits),
             owner_approval_required=True,
@@ -126,12 +222,12 @@ def classify_change_from_policy(
         and len(norm_files) <= lane0_max_files
         and diff_lines <= lane0_max_lines
         and bool(lane0_globs)
-        and all(any(_matches_glob(f, g) for g in lane0_globs) for f in norm_files)
+        and all(any(matches_glob(f, g) for g in lane0_globs) for f in norm_files)
     )
     if is_lane0:
         return LaneDecision(
             lane="lane_0_fast_path",
-            base_sha=base_sha,
+            base_sha=base,
             guarded_hits=(),
             dual_review_hits=(),
             owner_approval_required=False,
@@ -141,7 +237,7 @@ def classify_change_from_policy(
 
     return LaneDecision(
         lane="lane_1_unguarded",
-        base_sha=base_sha,
+        base_sha=base,
         guarded_hits=(),
         dual_review_hits=(),
         owner_approval_required=False,

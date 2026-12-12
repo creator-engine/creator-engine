@@ -1,14 +1,12 @@
 """Cold Cross-Family Disprove-Done Critic Gate (Layer B).
 
-Enforces:
-- Cross-family invariant via guarded `ce4_core.launch_invariants` (`model_family(critic) != model_family(builder)`)
-- Review cycle cap (`max_review_cycles=2`, `3` ONLY when Round-1 blockers converged to 0)
-- 3 hard critic rules (Blueprint §7.2):
-  1. Rollback / downgrade (`old_binary(new_db)`) & duplicate-job-replay check on DB/migration diffs
-  2. Mandatory audit of EVERY edited or deleted existing test (refuses unapproved assertion weakening)
-  3. Mechanical Planted-Bug mutation verification (`KILLED` required)
-- Contradiction lock: critic cannot simultaneously flag `owner_approval=required` or `risk_score>=8`
-  or `SURVIVED` mutant and return `verdict="PASS"`.
+Hardened:
+- Strict `owner_approval` enum validation (rejects typos like `"Required"` instead of coercing!).
+- Clean exact-head owner unblock flow: when `owner_approval=="required"` AND `owner_approved_head_sha==head_sha`,
+  emits `verdict="PASS"` (with `owner_approval="required"` preserved) so exact-head owner approval unblocks Lane 2;
+  otherwise emits `verdict="BLOCKED"`.
+- Broadened migration/DDL detection (`migrations/`, `alembic/`, `prisma/migrations/`, `.sql`).
+- Uses dotfile-safe `normalize_repo_relpath`.
 """
 
 from __future__ import annotations
@@ -21,6 +19,7 @@ from ce4_core.launch_invariants import (
     enforce_cross_family_review,
     enforce_review_cycle_cap,
 )
+from ce4_engine._paths import normalize_repo_relpath
 from ce4_engine.mutation_verifier import MutationReport
 from ce4_engine.plan_contract import PlanArtifact
 
@@ -28,6 +27,7 @@ from ce4_engine.plan_contract import PlanArtifact
 AxisStatus = Literal["PASS", "FAIL"]
 CriticVerdict = Literal["PASS", "CHANGES_REQUESTED", "BLOCKED"]
 OwnerApprovalFlag = Literal["not_required", "required"]
+_VALID_OWNER_FLAGS = frozenset({"not_required", "required"})
 
 
 class CriticGateError(ValueError):
@@ -65,6 +65,16 @@ class ReviewCard(BaseModel):
     second_reviewer_verdict: CriticVerdict | None = None
 
 
+def _is_migration_path(norm_path: str) -> bool:
+    low = norm_path.lower()
+    return (
+        low.startswith(("migrations/", "alembic/", "prisma/migrations/"))
+        or "/migrations/" in low
+        or "/alembic/" in low
+        or low.endswith(".sql")
+    )
+
+
 def evaluate_disprove_done_gate(
     *,
     task_id: str,
@@ -81,12 +91,16 @@ def evaluate_disprove_done_gate(
     mutation_report: MutationReport | None,
     risk_score: int,
     owner_approval: OwnerApprovalFlag = "not_required",
+    owner_approved_head_sha: str | None = None,
     rollback_safety_checked: bool = False,
     dual_review_required: bool = False,
     second_reviewer_verdict: CriticVerdict | None = None,
     is_lane0: bool = False,
 ) -> ReviewCard:
     """Enforce all Disprove-Done critic invariants and emit a validated ReviewCard."""
+    if owner_approval not in _VALID_OWNER_FLAGS:
+        raise CriticGateError(f"invalid owner_approval flag {owner_approval!r}; must be 'not_required' or 'required'")
+
     builder_family, critic_family = enforce_cross_family_review(
         builder_model=builder_model,
         critic_model=critic_model,
@@ -97,24 +111,19 @@ def evaluate_disprove_done_gate(
     extra_plan_findings = list(plan_match.findings)
     test_findings: list[str] = []
 
-    # Rule 1 (Blueprint §7.2): DB migration / schema changes MUST verify old_binary(new_db) rollback safety
-    norm_changed = [f.strip().lstrip("./").replace("\\", "/") for f in changed_files]
-    touched_migrations = [f for f in norm_changed if f.startswith("migrations/") or "/migrations/" in f or f.endswith(".sql")]
+    norm_changed = [normalize_repo_relpath(f) for f in changed_files if f.strip()]
+    touched_migrations = [f for f in norm_changed if _is_migration_path(f)]
     if touched_migrations and not rollback_safety_checked:
         extra_bug_findings.append(
             f"rollback/downgrade check required for migrations {touched_migrations}: verify old_binary(new_db) & idempotent job replay"
         )
 
-    # Rule 2 (Blueprint §7.2): EVERY edited or deleted existing test must be authorized by Plan
-    audited_tests = tuple(sorted({t.strip().lstrip("./").replace("\\", "/") for t in edited_or_deleted_existing_tests if t.strip()}))
+    audited_tests = tuple(sorted({normalize_repo_relpath(t) for t in edited_or_deleted_existing_tests if t.strip()}))
     allowed_test_edits = set(plan.allow_existing_test_edits)
     unauthorized_test_edits = [t for t in audited_tests if t not in allowed_test_edits]
     if unauthorized_test_edits:
-        test_findings.append(
-            f"existing tests edited/deleted without Plan approval: {unauthorized_test_edits}"
-        )
+        test_findings.append(f"existing tests edited/deleted without Plan approval: {unauthorized_test_edits}")
 
-    # Rule 3 (Blueprint §7.2): Planted-Bug mechanical mutation proof (required outside Lane 0)
     if is_lane0:
         mut_status: Literal["KILLED", "SURVIVED", "ERROR", "SKIPPED_LANE0"] = "SKIPPED_LANE0"
     elif mutation_report is None:
@@ -130,18 +139,21 @@ def evaluate_disprove_done_gate(
             ]
             test_findings.append(f"planted-bug mutation {mut_status} at {survived}")
 
-    # Check plan allowed_files scope
     plan_allowed = set(plan.allowed_files)
     out_of_scope = [f for f in norm_changed if f not in plan_allowed]
     if out_of_scope:
         extra_plan_findings.append(f"diff touched files outside approved Plan: {out_of_scope}")
 
     final_bugs = AxisResult(
-        status="FAIL" if (bugs_and_security.status == "FAIL" or len(extra_bug_findings) > len(bugs_and_security.findings)) else "PASS",
+        status="FAIL"
+        if (bugs_and_security.status == "FAIL" or len(extra_bug_findings) > len(bugs_and_security.findings))
+        else "PASS",
         findings=tuple(extra_bug_findings),
     )
     final_plan = AxisResult(
-        status="FAIL" if (plan_match.status == "FAIL" or len(extra_plan_findings) > len(plan_match.findings)) else "PASS",
+        status="FAIL"
+        if (plan_match.status == "FAIL" or len(extra_plan_findings) > len(plan_match.findings))
+        else "PASS",
         findings=tuple(extra_plan_findings),
     )
     final_tests = AxisResult(
@@ -149,17 +161,17 @@ def evaluate_disprove_done_gate(
         findings=tuple(test_findings),
     )
 
-    # Contradiction lock + dual review gate
     effective_owner_approval: OwnerApprovalFlag = owner_approval
     if risk_score >= 8:
         effective_owner_approval = "required"
+
+    owner_approved_exact_head = owner_approved_head_sha is not None and owner_approved_head_sha == head_sha
 
     if final_bugs.status == "FAIL" or final_plan.status == "FAIL" or final_tests.status == "FAIL":
         verdict: CriticVerdict = "CHANGES_REQUESTED"
     elif dual_review_required and second_reviewer_verdict != "PASS":
         verdict = "BLOCKED"
-    elif effective_owner_approval == "required":
-        # Semantic trigger: cannot emit auto-merge PASS when owner_approval is required
+    elif effective_owner_approval == "required" and not owner_approved_exact_head:
         verdict = "BLOCKED"
     else:
         verdict = "PASS"

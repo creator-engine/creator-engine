@@ -1,11 +1,10 @@
 """First-Class Profile A (Metered API Lane) Runner & Circuit Breaker.
 
-Tested from Phase 1 as a first-class alternative when Subscription Lane (Profile C)
-hits weekly quota walls:
-- Hard per-task USD spend cap (`budget_usd`), fail-closed BEFORE next turn
-- Retries / fails over strictly on `METERED_API_FAILOVER_HTTP_STATUSES` (429/5xx)
-- NEVER retries or fails over on 400/401/403 (surfaces bugs immediately!)
-- Enforces `enforce_no_silent_paid_failover` so Profile C never silently spills to Profile A
+Hardened:
+- Fails CLOSED by default: `explicit_owner_opt_in: bool = False`.
+- Hard per-task USD spend cap (`budget_usd`), checked BEFORE and AFTER each turn.
+- Retries strictly on `METERED_API_FAILOVER_HTTP_STATUSES` (429/5xx); NEVER on 400/401/403.
+- Includes real `httpx` JSON transport helper alongside injectable transport seam.
 """
 
 from __future__ import annotations
@@ -14,6 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
+
+import httpx
 
 from ce4_core.launch_invariants import (
     METERED_API_FAILOVER_HTTP_STATUSES,
@@ -40,13 +41,39 @@ class ApiTurnResponse:
     cost_usd: Decimal
 
 
+def make_httpx_transport(
+    *,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 30.0,
+) -> Callable[[int], ApiTurnResponse]:
+    """Real HTTP transport for Profile A metered API calls (parses X-Cost-USD or JSON cost_usd)."""
+
+    def _call(_attempt: int) -> ApiTurnResponse:
+        with httpx.Client(timeout=timeout_seconds) as client:
+            resp = client.post(url, json=payload, headers=headers or {})
+        try:
+            body = resp.json()
+        except Exception:
+            body = {"raw": resp.text}
+        cost_raw = resp.headers.get("X-Cost-USD") or body.get("cost_usd", "0")
+        return ApiTurnResponse(
+            status_code=resp.status_code,
+            body=body if isinstance(body, dict) else {"data": body},
+            cost_usd=Decimal(str(cost_raw)),
+        )
+
+    return _call
+
+
 @dataclass
 class ProfileASession:
     task_id: str
     model: str
     budget_usd: Decimal
     source_profile: str = "A"
-    explicit_owner_opt_in: bool = True
+    explicit_owner_opt_in: bool = False
     max_retries: int = 2
     spent_usd: Decimal = field(default_factory=lambda: Decimal("0"))
     attempts: int = 0
@@ -89,13 +116,9 @@ class ProfileASession:
                     f"Profile A circuit breaker open after {attempt + 1} attempts (HTTP {resp.status_code})",
                     status_code=resp.status_code,
                 )
-            # 400/401/403/4xx are NEVER retried or failed over!
             raise ProfileATransportError(
                 f"non-retryable Profile A client/auth error HTTP {resp.status_code}",
                 status_code=resp.status_code,
             )
 
-        raise ProfileATransportError(
-            f"Profile A failed with HTTP {last_status}",
-            status_code=last_status,
-        )
+        raise ProfileATransportError(f"Profile A failed with HTTP {last_status}", status_code=last_status)
