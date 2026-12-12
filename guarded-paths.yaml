@@ -41,6 +41,7 @@ guarded_globs:
   - "security/**"
   - "tools/*broker*/**"
   - "deploy/**"
+  - "docker/**"
   - "ce4_core/**"
   - "ce4_engine/**"
   - ".claude/**"

@@ -23,10 +23,8 @@ jobs:
       - name: Setup Python 3.14 & sync locked dependencies
         run: uv sync --locked --python 3.14 --extra dev --extra engine
 
-      - name: Docs line budget gate
-        run: |
-          test "$(wc -l < AGENTS.md)" -le 80
-          test "$(wc -l < STATE.md)" -le 60
+      - name: Docs budget & tree-sitter symbol check
+        run: uv run python -m ce4_engine.docs_check --repo .
 
       - name: Ruff lint
         run: uv run ruff check ce4_core ce4_engine tools tests
@@ -41,3 +39,21 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker-sandbox-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Setup Python 3.14 & sync locked dependencies
+        run: uv sync --locked --python 3.14 --extra dev --extra engine
+
+      - name: Build pre-baked offline CE4 sandbox OCI image
+        run: docker build -f docker/ce4-sandbox.Dockerfile -t ce4-sandbox:ce4-offline-local .
+
+      - name: Live Docker --network=none & Compose internal:true E2E
+        run: uv run pytest tests/engine/test_phase2_isolation_mcp_docs_brain.py -k test_live_docker_network_none_and_compose_internal_true -v
