@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ce4-lean-dark-factory"
+version = "4.0.0a0"
+description = "CE4 Lean Dark Factory — isolated brokers, deterministic Blueprint Cell, adversarial proof"
+readme = "README.md"
+requires-python = ">=3.14"
+# Layer A minimal TCB dependencies ONLY:
+dependencies = [
+  "PyYAML==6.0.3",
+  "jsonschema==4.26.0",
+  "cryptography>=44.0.0",
+]
+
+[project.optional-dependencies]
+engine = [
+  "pydantic>=2.10.0",
+  "httpx>=0.28.0",
+  "structlog>=25.1.0",
+  "mcp>=1.2.0",
+  "tree-sitter>=0.24.0",
+  "tree-sitter-python>=0.23.0",
+  "tree-sitter-typescript>=0.23.0",
+]
+ui-api = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.34.0",
+]
+dev = [
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.25.0",
+  "ruff>=0.9.0",
+  "ty>=0.0.1a1",
+]
+
+[project.scripts]
+ce4 = "ce4_engine.ce4_cell:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ce4_core", "ce4_engine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["E402", "F841", "E731"]
+
+[tool.ty.environment]
+python-version = "3.14"
+extra-paths = [".", "tools/egress-broker", "tools/mint-broker", "tools/host-ops-broker"]

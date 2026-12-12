@@ -1,1 +1,6 @@
-* @ce-dev-1 @ce-dev-2 @ce-dev-3 @ce-dev-4
+* @artiumgoltsman
+/guarded-paths.yaml @artiumgoltsman
+/.github/ @artiumgoltsman
+/ce4_core/ @artiumgoltsman
+/ce4_engine/ @artiumgoltsman
+/tools/ @artiumgoltsman

@@ -35,9 +35,9 @@ from collections.abc import Callable, Mapping
 from threading import Lock
 from typing import Any
 
-from creator_engine_validator.forge.app_jwt_runner import Signer, app_jwt_gh_runner
-from creator_engine_validator.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
-from creator_engine_validator.forge.scoped_token import (
+from ce4_core.forge.app_jwt_runner import Signer, app_jwt_gh_runner
+from ce4_core.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
+from ce4_core.forge.scoped_token import (
     TokenMintRefused,
     TokenRequest,
     mint_scoped_token,

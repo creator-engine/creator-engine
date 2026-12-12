@@ -1,0 +1,38 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main, ce4]
+
+permissions:
+  contents: read
+
+jobs:
+  fast-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Setup Python 3.14 & sync dev dependencies
+        run: uv sync --python 3.14 --extra dev --extra engine
+
+      - name: Ruff lint
+        run: uv run ruff check ce4_core tools tests
+
+      - name: Type check (ty)
+        run: uv run ty check ce4_core
+
+      - name: Unit & Security Tests
+        run: uv run pytest tests/ -q
+
+      - name: Secret Scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

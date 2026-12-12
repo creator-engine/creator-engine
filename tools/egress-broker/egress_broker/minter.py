@@ -40,8 +40,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from creator_engine_validator.forge.app_jwt_runner import Signer, app_jwt_gh_runner
-from creator_engine_validator.forge.scoped_token import ScopedToken, TokenRequest, mint_scoped_token
+from ce4_core.forge.app_jwt_runner import Signer, app_jwt_gh_runner
+from ce4_core.forge.scoped_token import ScopedToken, TokenRequest, mint_scoped_token
 from egress_broker.config import SeatAppConfig, VaultSecretRef
 from egress_broker.installation import Transport, discover_installation_id
 

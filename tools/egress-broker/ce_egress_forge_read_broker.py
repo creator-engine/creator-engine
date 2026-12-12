@@ -9,7 +9,7 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parents[1]
-for _path in (_REPO_ROOT / "validators", _HERE):
+for _path in (_REPO_ROOT, _HERE):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 

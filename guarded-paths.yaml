@@ -1,0 +1,49 @@
+# Host-evaluated ONLY from base_sha (never read from PR head).
+version: 1
+lanes:
+  lane_0_fast_path:
+    description: "Zero guarded paths, tiny low-risk edits (docs/comments/typos) with async post-merge audit"
+    max_changed_files: 3
+    max_diff_lines: 40
+    allowed_globs:
+      - "README.md"
+      - "decisions/*.md"
+      - "docs/**/*.md"
+  lane_1_unguarded:
+    description: "Standard code/tests outside guarded paths; requires CI green + Disprove-Done critic + Planted-Bug + Ed25519"
+    plan_approval_mode: per_task  # per_task | per_milestone
+    max_review_cycles: 2
+    max_review_cycles_converging: 3
+  lane_2_guarded:
+    description: "Security, auth, infra, TCB, and policy paths; requires owner explicit approval + dual review on critical domains"
+    require_owner_approval: true
+    require_dual_review_globs:
+      - "migrations/**"
+      - "auth/**"
+      - "rbac/**"
+      - "billing/**"
+      - "security/**"
+      - "ce4_core/launch_invariants.py"
+      - "tools/*broker*/**"
+
+guarded_globs:
+  - "auth/**"
+  - "rbac/**"
+  - "billing/**"
+  - "migrations/**"
+  - ".github/**"
+  - "guarded-paths.yaml"
+  - "deploy-contracts.yaml"
+  - "security/**"
+  - "tools/*broker*/**"
+  - "deploy/**"
+  - "ce4_core/**"
+  - "ce4_engine/**"
+  - "tests/conftest.py"
+  - "pyproject.toml"
+  - ".claude/**"
+  - ".codex/**"
+
+unguarded_exceptions:
+  # Explicitly unguarded declarative model routing table (invariants stay guarded in launch_invariants.py)
+  - "ce4-models.yaml"

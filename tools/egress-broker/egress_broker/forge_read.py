@@ -24,10 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from creator_engine_validator.forge._redact import redact_gh_stderr
-from creator_engine_validator.forge.credential_runner import authenticated_gh_runner
-from creator_engine_validator.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
-from creator_engine_validator.forge.scoped_token import ScopedToken, TokenRequest, revoke_scoped_token
+from ce4_core.forge._redact import redact_gh_stderr
+from ce4_core.forge.credential_runner import authenticated_gh_runner
+from ce4_core.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
+from ce4_core.forge.scoped_token import ScopedToken, TokenRequest, revoke_scoped_token
 from egress_broker.audit import append_audit, count_recent_forge_reads
 from egress_broker.config import BrokerConfig, BrokerConfigError, SeatAppConfig
 from egress_broker.minter import mint_egress_token, resolve_installation_id

@@ -16,7 +16,7 @@ from collections.abc import Callable
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(os.path.dirname(_HERE))
 sys.path.insert(0, _HERE)
-_VALIDATORS = os.path.join(_REPO_ROOT, "validators")
+_VALIDATORS = _REPO_ROOT
 if os.path.isdir(_VALIDATORS):
     sys.path.insert(0, _VALIDATORS)
 

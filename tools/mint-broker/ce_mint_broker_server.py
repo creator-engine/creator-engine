@@ -30,13 +30,13 @@ from urllib.parse import urlsplit
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _EGRESS_BROKER_ROOT = _REPO_ROOT / "tools" / "egress-broker"
-_VALIDATORS_ROOT = _REPO_ROOT / "validators"
+_VALIDATORS_ROOT = _REPO_ROOT
 for _path in (_EGRESS_BROKER_ROOT, _VALIDATORS_ROOT):
     _path_s = str(_path)
     if _path_s not in sys.path:
         sys.path.insert(0, _path_s)
 
-from creator_engine_validator.forge.app_jwt_runner import Signer, Transport  # noqa: E402
+from ce4_core.forge.app_jwt_runner import Signer, Transport  # noqa: E402
 from mint_broker.binding import assert_user_controls_installation  # noqa: E402
 from mint_broker.config import MintBrokerConfig, load_mint_broker_config  # noqa: E402
 from mint_broker.service import handle_token_request  # noqa: E402

@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-from creator_engine_validator.forge._redact import redact_gh_stderr
+from ce4_core.forge._redact import redact_gh_stderr
 
 #: HTTPS transport seam: ``(method, url, headers, body) -> (status_code, response_body_text)``.
 Transport = Callable[[str, str, "dict[str, str]", "str | None"], "tuple[int, str]"]

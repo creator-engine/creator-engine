@@ -30,12 +30,12 @@ import sys
 from dataclasses import replace
 
 # Make the sibling ``egress_broker`` package importable when run as a script, and put the
-# repo's ``validators/`` on the path so the reused ``creator_engine_validator.forge`` primitives
+# repo's ``validators/`` on the path so the reused ``ce4_core.forge`` primitives
 # import without any env setup (additive — a pip-installed validator still resolves first).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(os.path.dirname(_HERE))
 sys.path.insert(0, _HERE)
-_VALIDATORS = os.path.join(_REPO_ROOT, "validators")
+_VALIDATORS = _REPO_ROOT
 if os.path.isdir(_VALIDATORS):
     sys.path.insert(0, _VALIDATORS)
 

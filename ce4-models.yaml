@@ -1,0 +1,36 @@
+# Unguarded declarative model route matrix.
+# Security launch flags (--strict-mcp-config, --disallowedTools) are locked in guarded launch_invariants.py.
+version: 1
+
+lanes:
+  subscription_lane:
+    profile: C
+    allow_silent_paid_failover: false
+  metered_api_lane:
+    profile: A
+    failover_http_statuses: [429, 500, 502, 503, 504]
+    default_task_budget_usd: 2.50
+
+roles:
+  builder:
+    provider: antigravity
+    model: gemini-4-neon
+    model_family: gemini
+    profile: C
+  critic:
+    provider: claudeAgent_claude_2
+    model: claude-fable-5-2
+    model_family: claude
+    profile: C
+    fallback_models:
+      - claude-opus-5-5
+  prover:
+    provider: antigravity
+    model: gemini-4-neon
+    model_family: gemini
+    profile: C
+
+invariants:
+  require_cross_family_critic: true
+  max_review_cycles: 2
+  max_review_cycles_converging: 3
