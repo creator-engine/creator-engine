@@ -12,8 +12,6 @@ lanes:
   lane_1_unguarded:
     description: "Standard code/tests outside guarded paths; requires CI green + Disprove-Done critic + Planted-Bug + Ed25519"
     plan_approval_mode: per_task  # per_task | per_milestone
-    max_review_cycles: 2
-    max_review_cycles_converging: 3
   lane_2_guarded:
     description: "Security, auth, infra, TCB, and policy paths; requires owner explicit approval + dual review on critical domains"
     require_owner_approval: true
@@ -27,23 +25,27 @@ lanes:
       - "tools/*broker*/**"
 
 guarded_globs:
+  - "*.py"
+  - "**/conftest.py"
+  - "AGENTS.md"
+  - "STATE.md"
+  - "pyproject.toml"
+  - "uv.lock"
+  - "guarded-paths.yaml"
+  - "deploy-contracts.yaml"
+  - ".github/**"
   - "auth/**"
   - "rbac/**"
   - "billing/**"
   - "migrations/**"
-  - ".github/**"
-  - "guarded-paths.yaml"
-  - "deploy-contracts.yaml"
   - "security/**"
   - "tools/*broker*/**"
   - "deploy/**"
   - "ce4_core/**"
   - "ce4_engine/**"
-  - "tests/conftest.py"
-  - "pyproject.toml"
   - ".claude/**"
   - ".codex/**"
 
 unguarded_exceptions:
-  # Explicitly unguarded declarative model routing table (invariants stay guarded in launch_invariants.py)
+  # Declarative model routing table only (all security invariants live in guarded ce4_core/launch_invariants.py)
   - "ce4-models.yaml"

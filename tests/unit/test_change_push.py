@@ -237,8 +237,8 @@ def test_supersession_refuses_added_path_already_on_base_before_remote_read():
 
 def test_supersession_refuses_base_changed_path_overlap_before_remote_read():
     git = ScriptedGit(
-        branch_name_status="M\tvalidators/ce4_core/pickup.py\n",
-        base_changed_paths="validators/ce4_core/pickup.py\n",
+        branch_name_status="M\tce4_core/work_sizing.py\n",
+        base_changed_paths="ce4_core/work_sizing.py\n",
     )
 
     with pytest.raises(PushRefused, match="base_changed_path_overlap"):

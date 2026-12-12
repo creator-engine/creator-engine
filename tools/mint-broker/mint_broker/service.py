@@ -151,6 +151,8 @@ def handle_token_request(
     # 1. shape validation (a malformed request never reaches binding or mint) ----------------
     if not _REPO_RE.match(repo):
         return _deny(config, status=400, reason="bad_repo", repo=repo, installation_id=None)
+    if raw_iid is None or isinstance(raw_iid, bool):
+        return _deny(config, status=400, reason="bad_installation_id", repo=repo, installation_id=None)
     try:
         installation_id = int(raw_iid)
     except (TypeError, ValueError):

@@ -1439,6 +1439,15 @@ def _openbao_allowed_refs_from_env(
     return refs
 
 
+_OPENBAO_HTTP_FACTORY: Any = None
+
+
+def register_openbao_http_factory(factory: Any) -> None:
+    """Host-only registration hook for Tier-2 OpenBao HTTP runner (zero importlib)."""
+    global _OPENBAO_HTTP_FACTORY
+    _OPENBAO_HTTP_FACTORY = factory
+
+
 def _openbao_backend_from_env() -> OpenBaoSecretIdentityBackend:
     environ = os.environ
     address = environ.get("BAO_ADDR") or environ.get("OPENBAO_ADDR") or ""
@@ -1469,14 +1478,11 @@ def _openbao_backend_from_env() -> OpenBaoSecretIdentityBackend:
             "CE_OPENBAO_ALLOW_UNRESTRICTED_REFS cannot be combined with CE_OPENBAO_ALLOWED_REFS"
         )
 
-    try:
-        import importlib
-        _openbao_plugin = importlib.import_module("ce4_openbao_tier2")
-    except ModuleNotFoundError as exc:
+    if _OPENBAO_HTTP_FACTORY is None:
         raise SecretIdentityRefused(
-            "openbao HTTP backend is a Tier-2 plugin (ce4_openbao_tier2) not installed in Phase 0-2; "
-            "use the local backend or install the Tier-2 OpenBao plugin"
-        ) from exc
+            "openbao HTTP backend is a Tier-2 plugin not registered in Phase 0-2; "
+            "use the local backend or register a host-owned factory via register_openbao_http_factory()"
+        )
 
     config = OpenBaoConfig(
         address=address,
@@ -1484,12 +1490,10 @@ def _openbao_backend_from_env() -> OpenBaoSecretIdentityBackend:
         kv_mount=kv_mount,
         verify_tls=verify_tls,
     )
-    runner = _openbao_plugin.make_openbao_http_runner(
-        _openbao_plugin.OpenBaoHttpConfig(
-            address=address,
-            verify_tls=verify_tls,
-            ca_bundle=ca_bundle,
-        )
+    runner = _OPENBAO_HTTP_FACTORY(
+        address=address,
+        verify_tls=verify_tls,
+        ca_bundle=ca_bundle,
     )
     return OpenBaoSecretIdentityBackend(
         config,

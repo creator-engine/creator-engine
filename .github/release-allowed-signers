@@ -1,0 +1,4 @@
+# CE4 Release Allowed Signers (OpenSSH sshsig)
+# Read ONLY from protected origin/main by ce4_engine/release_tag_verify.py.
+# Owner populates their hardware/Ed25519 SSH public key before Lane 3 cutover (Gate #3):
+# artiumgoltsman@creator-engine namespaces="git" ssh-ed25519 AAAA...

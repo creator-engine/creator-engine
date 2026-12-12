@@ -131,10 +131,10 @@ def make_handler(
         server_version = "ce-mint-broker"
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, _format: str, *_args: Any) -> None:
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def log_request(self, _code: int | str = "-", _size: int | str = "-") -> None:
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             return
 
         @property
