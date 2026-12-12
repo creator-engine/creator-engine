@@ -1,13 +1,11 @@
 """Lane 3 Release Gate: OpenSSH `sshsig` Annotated Tag Verifier.
 
-Hard-stop security invariants (Blueprint §2.2, §6.2):
-- Reads `.github/release-allowed-signers` STRICTLY from the protected ref (`origin/main` by default),
-  NEVER from the tag's own tree or the working tree!
-- Enforces semver annotated tag object (`vX.Y.Z` / `vX.Y.Z-rc.N`, rejects lightweight tags).
-- Verifies OpenSSH `sshsig` signature (`git verify-tag` backed by `gpg.format=ssh` & `gpg.ssh.allowedSignersFile`
-  + explicit `ssh-keygen -Y verify -n git` check).
-- Produces a deterministic Lane 3 cutover plan:
-  `verified_tag -> off_host_oci_build -> isolated_rehearsal -> rollback_test -> owner_cutover`.
+Hardened against R1 P0-1, P1-1, P1-2:
+- Requires `protected_ref` strictly under `refs/remotes/` (prevents local tag/branch shadow refs!),
+  resolves it ONCE to a 40-hex commit SHA, and reads `<sha>:.github/release-allowed-signers`.
+- Enforces `fullmatch` semver tag validation, annotated tag object, exact internal `tag <name>`
+  header equality (prevents tag replay across tag names!), and verifies by exact tag object SHA.
+- Pins `-c gpg.format=ssh -c gpg.ssh.program=ssh-keygen` so repo-local git config cannot hijack verification.
 """
 
 from __future__ import annotations
@@ -20,10 +18,12 @@ import subprocess
 import tempfile
 from typing import Final
 
+from ce4_engine._paths import require_hex40_sha
+
 SEMVER_TAG_RE: Final[re.Pattern[str]] = re.compile(
     r"^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:rc|alpha|beta)\.[1-9]\d*)?$"
 )
-SAFE_REF_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
+SAFE_REMOTE_REF_RE: Final[re.Pattern[str]] = re.compile(r"^refs/remotes/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]{1,96}$")
 
 
 class ReleaseTagVerificationError(ValueError):
@@ -36,6 +36,7 @@ class VerifiedReleaseTag:
     tag_object_sha: str
     target_commit_sha: str
     protected_signers_ref: str
+    protected_signers_commit_sha: str
     signer_principal: str
     verification_detail: str
     pipeline_stages: tuple[str, ...] = (
@@ -47,77 +48,125 @@ class VerifiedReleaseTag:
     )
 
 
+def _normalize_protected_remote_ref(protected_ref: str) -> str:
+    if "\n" in protected_ref or "\r" in protected_ref:
+        raise ReleaseTagVerificationError(f"invalid protected_ref={protected_ref!r}")
+    ref = protected_ref.strip()
+    if ref == "origin/main":
+        ref = "refs/remotes/origin/main"
+    if not SAFE_REMOTE_REF_RE.fullmatch(ref) or ".." in ref:
+        raise ReleaseTagVerificationError(
+            f"protected_ref must be a fully-qualified refs/remotes/<remote>/<branch>, got {protected_ref!r}"
+        )
+    return ref
+
+
 def load_allowed_signers_from_protected_ref(
     repo_path: str | Path,
     *,
-    protected_ref: str = "origin/main",
+    protected_ref: str = "refs/remotes/origin/main",
     signers_relpath: str = ".github/release-allowed-signers",
-) -> str:
-    """Read `.github/release-allowed-signers` strictly from protected_ref (default `origin/main`)."""
-    if not SAFE_REF_RE.match(protected_ref) or protected_ref.startswith("-"):
-        raise ReleaseTagVerificationError(f"invalid protected_ref={protected_ref!r}")
+) -> tuple[str, str]:
+    """Resolve fully-qualified `refs/remotes/...` to a 40-hex SHA and read allowed signers from it."""
+    full_ref = _normalize_protected_remote_ref(protected_ref)
+    repo = str(repo_path)
+    rev = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", f"{full_ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rev.returncode != 0:
+        raise ReleaseTagVerificationError(
+            f"failed to resolve protected remote ref {full_ref!r}: {rev.stderr.strip()}"
+        )
+    pinned_sha = require_hex40_sha(rev.stdout.strip(), label="protected_signers_commit_sha")
+
     proc = subprocess.run(
-        ["git", "-C", str(repo_path), "show", f"{protected_ref}:{signers_relpath}"],
+        ["git", "-C", repo, "show", f"{pinned_sha}:{signers_relpath}"],
         capture_output=True,
         text=True,
         check=False,
     )
     if proc.returncode != 0:
         raise ReleaseTagVerificationError(
-            f"failed to read {signers_relpath} from protected ref {protected_ref!r}: {proc.stderr.strip()}"
+            f"failed to read {signers_relpath} from {full_ref} ({pinned_sha}): {proc.stderr.strip()}"
         )
     active_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     if not active_lines:
         raise ReleaseTagVerificationError(
-            f"{signers_relpath} on {protected_ref!r} contains no active sshsig signer keys"
+            f"{signers_relpath} on {full_ref} ({pinned_sha}) contains no active sshsig signer keys"
         )
-    return "\n".join(active_lines) + "\n"
+    return pinned_sha, "\n".join(active_lines) + "\n"
 
 
 def verify_signed_release_tag(
     repo_path: str | Path,
     *,
     tag_name: str,
-    protected_ref: str = "origin/main",
+    protected_ref: str = "refs/remotes/origin/main",
     signers_relpath: str = ".github/release-allowed-signers",
 ) -> VerifiedReleaseTag:
-    """Verify an annotated semver release tag signed with OpenSSH sshsig against protected_ref signers."""
-    if not SEMVER_TAG_RE.match(tag_name):
+    """Verify an annotated semver release tag signed with OpenSSH sshsig against protected remote signers."""
+    if "\n" in tag_name or "\r" in tag_name or not SEMVER_TAG_RE.fullmatch(tag_name):
         raise ReleaseTagVerificationError(f"release tag {tag_name!r} does not match semver vX.Y.Z[-rc.N]")
-    if shutil.which("ssh-keygen") is None:
+    ssh_keygen_bin = shutil.which("ssh-keygen")
+    if ssh_keygen_bin is None:
         raise ReleaseTagVerificationError("ssh-keygen binary is required for OpenSSH sshsig verification")
 
     repo = str(Path(repo_path).resolve())
+    full_tag_ref = f"refs/tags/{tag_name}"
 
     # 1. Confirm ref is an annotated tag object (reject lightweight tags!)
     obj_type = subprocess.run(
-        ["git", "-C", repo, "cat-file", "-t", f"refs/tags/{tag_name}"],
+        ["git", "-C", repo, "cat-file", "-t", full_tag_ref],
         capture_output=True,
         text=True,
         check=False,
     )
     if obj_type.returncode != 0 or obj_type.stdout.strip() != "tag":
         raise ReleaseTagVerificationError(
-            f"refs/tags/{tag_name} must be an annotated tag object, got {obj_type.stdout.strip()!r}"
+            f"{full_tag_ref} must be an annotated tag object, got {obj_type.stdout.strip()!r}"
         )
 
-    tag_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", f"refs/tags/{tag_name}"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    commit_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", f"refs/tags/{tag_name}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    tag_sha = require_hex40_sha(
+        subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", full_tag_ref],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip(),
+        label="tag_object_sha",
+    )
+    commit_sha = require_hex40_sha(
+        subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", f"{tag_sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip(),
+        label="target_commit_sha",
+    )
 
-    # 2. Load allowed signers STRICTLY from protected_ref (origin/main)
-    signers_text = load_allowed_signers_from_protected_ref(
+    # 2. Prevent tag replay (P1-1): verify internal tag header `tag <name>` equals `tag_name`!
+    raw_tag = subprocess.run(
+        ["git", "-C", repo, "cat-file", "tag", tag_sha],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    header_block = raw_tag.split("\n\n", 1)[0]
+    header_tag_names = [ln[4:].strip() for ln in header_block.splitlines() if ln.startswith("tag ")]
+    if header_tag_names != [tag_name]:
+        raise ReleaseTagVerificationError(
+            f"tag replay detected: ref {full_tag_ref} points to tag object declaring {header_tag_names!r}"
+        )
+
+    # 3. Load allowed signers STRICTLY from resolved refs/remotes/... commit SHA
+    full_protected_ref = _normalize_protected_remote_ref(protected_ref)
+    signers_commit_sha, signers_text = load_allowed_signers_from_protected_ref(
         repo,
-        protected_ref=protected_ref,
+        protected_ref=full_protected_ref,
         signers_relpath=signers_relpath,
     )
 
@@ -126,7 +175,7 @@ def verify_signed_release_tag(
         signers_file = tmp_dir / "allowed_signers"
         signers_file.write_text(signers_text, encoding="utf-8")
 
-        # 3. Verify using git verify-tag forced to gpg.format=ssh with the protected allowed_signers file
+        # 4. Pin gpg.format=ssh AND gpg.ssh.program=<absolute ssh-keygen> (prevents P1-2 config hijack!)
         verify_proc = subprocess.run(
             [
                 "git",
@@ -135,9 +184,11 @@ def verify_signed_release_tag(
                 "-c",
                 "gpg.format=ssh",
                 "-c",
+                f"gpg.ssh.program={ssh_keygen_bin}",
+                "-c",
                 f"gpg.ssh.allowedSignersFile={signers_file}",
                 "verify-tag",
-                tag_name,
+                tag_sha,
             ],
             capture_output=True,
             text=True,
@@ -146,10 +197,9 @@ def verify_signed_release_tag(
         combined = ((verify_proc.stdout or "") + "\n" + (verify_proc.stderr or "")).strip()
         if verify_proc.returncode != 0 or 'Good "git" signature' not in combined:
             raise ReleaseTagVerificationError(
-                f"sshsig verification failed for tag {tag_name!r} against {protected_ref!r}: {combined}"
+                f"sshsig verification failed for tag {tag_name!r} against {full_protected_ref!r}: {combined}"
             )
 
-        # Extract principal from `Good "git" signature for <principal> with ...`
         m = re.search(r'Good "git" signature for ([^\s]+) with ', combined)
         principal = m.group(1) if m else "unknown"
 
@@ -157,7 +207,8 @@ def verify_signed_release_tag(
             tag_name=tag_name,
             tag_object_sha=tag_sha,
             target_commit_sha=commit_sha,
-            protected_signers_ref=protected_ref,
+            protected_signers_ref=full_protected_ref,
+            protected_signers_commit_sha=signers_commit_sha,
             signer_principal=principal,
             verification_detail=combined,
         )

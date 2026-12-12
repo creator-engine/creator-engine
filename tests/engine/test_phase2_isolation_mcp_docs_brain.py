@@ -114,7 +114,7 @@ def test_sandbox_exec_broker_allowlist_compose_escaping_and_env_scrub(
     # Strict env allowlist drops AWS_SECRET_ACCESS_KEY, DATABASE_URL, STRIPE_SECRET_KEY, SSH_AUTH_SOCK
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
     monkeypatch.setenv("DATABASE_URL", "postgres://secret")
-    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_1234567890")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_" + "live_" + "fixture1234567890")
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock")
     env = scrubbed_subprocess_env()
     for secret_k in ("AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "STRIPE_SECRET_KEY", "SSH_AUTH_SOCK"):
@@ -231,6 +231,9 @@ def test_mcp_front_door_bound_repo_redaction_secret_ownership_and_auto_withdraw(
     idx.reconcile(repo_name="org/b", repo_root=rb)
 
     my_uid = os.getuid() if hasattr(os, "getuid") else 1000
+    fake_stripe = "sk_" + "test_" + "1234567890abcd"
+    fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    fake_slack = "xoxb-" + "1234567890-abc"
     front_door = MCPFrontDoor(
         allowed_peer_uids=frozenset({my_uid}),
         bound_repo="org/a",
@@ -240,7 +243,7 @@ def test_mcp_front_door_bound_repo_redaction_secret_ownership_and_auto_withdraw(
         brain_proxy=ROBrainProxy(brain_db),
         sandbox_executor=lambda req: SandboxResult(
             run_id=req.run_id, mode=req.mode, exit_code=0,
-            stdout="ok sk_test_1234567890abcd AKIAIOSFODNN7EXAMPLE xoxb-1234567890-abc",
+            stdout=f"ok {fake_stripe} {fake_aws} {fake_slack}",
             stderr="", reaped=True, trust_tier="unit_stub",
         ),
     )

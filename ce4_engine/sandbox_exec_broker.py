@@ -91,7 +91,10 @@ def validate_sandbox_request(req: SandboxRequest) -> str:
         raise SandboxExecRefused(f"invalid sandbox mode={req.mode!r}; must be one of {sorted(VALID_MODES)}")
     if not req.argv or any(not isinstance(a, str) or "\x00" in a for a in req.argv):
         raise SandboxExecRefused("argv must be a non-empty tuple of clean strings")
-    binary = Path(req.argv[0]).name.lower()
+    raw_bin = req.argv[0]
+    if "/" in raw_bin or "\\" in raw_bin:
+        raise SandboxExecRefused(f"sandbox argv[0] must be a bare allowlisted command name, got path {raw_bin!r}")
+    binary = raw_bin.lower()
     if binary not in ALLOWED_SANDBOX_BINARIES:
         raise SandboxExecRefused(
             f"binary {binary!r} not in ALLOWED_SANDBOX_BINARIES={sorted(ALLOWED_SANDBOX_BINARIES)}"
@@ -128,6 +131,8 @@ def build_unit_docker_argv(
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges:true",
+        "--user",
+        "10001:10001",
         "--pids-limit=128",
         "--memory=512m",
         "--tmpfs",

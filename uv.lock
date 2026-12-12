@@ -81,7 +81,7 @@ ui-api = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=51.0.0,<53.0.0" },
-    { name = "fastapi", marker = "extra == 'ui-api'", specifier = ">=0.115.0,<1.0.0" },
+    { name = "fastapi", marker = "extra == 'ui-api'", specifier = ">=0.168.0,<1.0.0" },
     { name = "httpx", marker = "extra == 'engine'", specifier = ">=0.28.0,<1.0.0" },
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "mcp", marker = "extra == 'engine'", specifier = ">=1.2.0,<3.0.0" },

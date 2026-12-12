@@ -592,6 +592,13 @@ class StateStore:
     def create_secret_request(self, *, request_id: str, task_id: str, secret_name: str, justification: str) -> dict[str, Any]:
         now = _utc_now()
         with self._tx(write=True) as conn:
+            trow = conn.execute("SELECT column_name FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+            if trow is None:
+                raise KeyError(f"unknown task_id={task_id!r}")
+            if str(trow["column_name"]) in {"done", "canceled"}:
+                raise StateTransitionError(
+                    f"cannot create secret request for terminal task {task_id!r} ({trow['column_name']})"
+                )
             conn.execute(
                 """
                 INSERT INTO secret_requests(request_id, task_id, secret_name, justification, status, created_at)

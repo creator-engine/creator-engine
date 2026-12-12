@@ -6,13 +6,14 @@ import {
   Columns3,
   Cpu,
   KeyRound,
+  Radio,
   Search,
   ShieldAlert,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { useState } from "react";
-import { cockpitApi } from "./api";
+import { useEffect, useState } from "react";
+import { cockpitApi, setCockpitBearerToken } from "./api";
 import type { ColumnName, TaskRecord } from "./types";
 
 type Screen = "board" | "workspace" | "brain" | "admin";
@@ -37,9 +38,40 @@ export function CockpitApp() {
   const [screen, setScreen] = useState<Screen>("board");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [brainQuery, setBrainQuery] = useState("ADR-0001");
+  const [sseConnected, setSseConnected] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Live SSE stream from SQLite WAL (/api/events/stream)
+  useEffect(() => {
+    const es = new EventSource("/api/events/stream?follow=true");
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    const invalidate = () => {
+      void qc.invalidateQueries({ queryKey: ["board"] });
+      void qc.invalidateQueries({ queryKey: ["task"] });
+      void qc.invalidateQueries({ queryKey: ["admin"] });
+    };
+    for (const ev of [
+      "task_created",
+      "task_transition",
+      "plan_approved",
+      "review_card_saved",
+      "dsse_signed",
+      "secret_requested",
+      "secret_request_resolved",
+      "alert",
+    ]) {
+      es.addEventListener(ev, invalidate);
+    }
+    return () => {
+      es.close();
+      setSseConnected(false);
+    };
+  }, [qc]);
 
   const healthQ = useQuery({ queryKey: ["health"], queryFn: cockpitApi.health });
-  const boardQ = useQuery({ queryKey: ["board"], queryFn: cockpitApi.board, refetchInterval: 4000 });
+  const boardQ = useQuery({ queryKey: ["board"], queryFn: cockpitApi.board });
   const adminQ = useQuery({ queryKey: ["admin"], queryFn: cockpitApi.adminOverview, enabled: screen === "admin" });
   const brainQ = useQuery({
     queryKey: ["brain", brainQuery],
@@ -56,29 +88,35 @@ export function CockpitApp() {
     enabled: screen === "workspace" && activeTaskId !== null,
   });
 
-  const refresh = () => {
+  const onSuccess = () => {
+    setActionError(null);
     void qc.invalidateQueries({ queryKey: ["board"] });
     void qc.invalidateQueries({ queryKey: ["task"] });
     void qc.invalidateQueries({ queryKey: ["admin"] });
   };
+  const onError = (err: Error) => setActionError(err.message);
 
   const approvePlanM = useMutation({
     mutationFn: ({ id, sha }: { id: string; sha: string }) => cockpitApi.approvePlan(id, sha),
-    onSuccess: refresh,
+    onSuccess,
+    onError,
   });
   const ownerApproveM = useMutation({
     mutationFn: ({ id, sha }: { id: string; sha: string }) => cockpitApi.ownerApproveHead(id, sha),
-    onSuccess: refresh,
+    onSuccess,
+    onError,
   });
   const keepOrDeleteM = useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: "done" | "canceled" }) =>
       cockpitApi.keepOrDelete(id, decision),
-    onSuccess: refresh,
+    onSuccess,
+    onError,
   });
   const resolveSecretM = useMutation({
     mutationFn: ({ id, status }: { id: string; status: "granted" | "denied" | "withdrawn" }) =>
       cockpitApi.resolveSecret(id, status),
-    onSuccess: refresh,
+    onSuccess,
+    onError,
   });
 
   return (
@@ -88,35 +126,58 @@ export function CockpitApp() {
           <ShieldCheck className="w-5 h-5 text-blue-400" />
           <div>
             <h1 className="text-sm font-bold tracking-tight">CE4 Lean Dark Factory — Cockpit</h1>
-            <p className="text-xs text-zinc-400">
-              {healthQ.data?.repo ?? "127.0.0.1"} · Localhost-Only · Zero Secret Access
+            <p className="text-xs text-zinc-400 flex items-center gap-2">
+              <span>{healthQ.data?.repo ?? "127.0.0.1"} · Localhost-Only · Zero Secret Access</span>
+              <span className={`inline-flex items-center gap-1 ${sseConnected ? "text-emerald-400" : "text-amber-400"}`}>
+                <Radio className="w-3 h-3" /> {sseConnected ? "SSE Live" : "SSE Reconnecting"}
+              </span>
             </p>
           </div>
         </div>
-        <nav className="flex items-center gap-1.5">
-          {(
-            [
-              ["board", "6-Col Board", Columns3],
-              ["workspace", "3-Pane Review", Terminal],
-              ["brain", "FTS5 Brain", BookOpen],
-              ["admin", "Admin & Brokers", KeyRound],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              onClick={() => setScreen(id)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border transition ${
-                screen === id
-                  ? "bg-blue-600 border-blue-500 text-white"
-                  : "bg-[#191e2e] border-[#272f45] text-zinc-300 hover:border-blue-500"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
-        </nav>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => {
+              setTokenInput(e.target.value);
+              setCockpitBearerToken(e.target.value);
+            }}
+            placeholder="Session Bearer Token"
+            className="rounded-lg border border-[#272f45] bg-[#0a0c12] px-2.5 py-1 text-xs text-zinc-200 w-44"
+          />
+          <nav className="flex items-center gap-1.5">
+            {(
+              [
+                ["board", "6-Col Board", Columns3],
+                ["workspace", "3-Pane Review", Terminal],
+                ["brain", "FTS5 Brain", BookOpen],
+                ["admin", "Admin & Brokers", KeyRound],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                onClick={() => setScreen(id)}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border transition ${
+                  screen === id
+                    ? "bg-blue-600 border-blue-500 text-white"
+                    : "bg-[#191e2e] border-[#272f45] text-zinc-300 hover:border-blue-500"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            ))}
+          </nav>
+        </div>
       </header>
+
+      {actionError && (
+        <div className="mx-auto max-w-7xl px-5 pt-3">
+          <div className="rounded-lg border border-rose-500/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+            Action refused: {actionError}
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto max-w-7xl p-5">
         {screen === "board" && (
@@ -161,7 +222,6 @@ export function CockpitApp() {
 
         {screen === "workspace" && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Pane 1: Tasks */}
             <aside className="lg:col-span-3 rounded-xl border border-[#272f45] bg-[#121520] p-3 space-y-2">
               <h2 className="text-xs font-bold uppercase text-zinc-400">Tasks</h2>
               {allTasks.map((t) => (
@@ -180,9 +240,8 @@ export function CockpitApp() {
               ))}
             </aside>
 
-            {/* Pane 2: Plan & Inline Diff + Planted-Bug Callouts */}
             <div className="lg:col-span-5 rounded-xl border border-[#272f45] bg-[#121520] p-4 space-y-3">
-              <h2 className="text-xs font-bold uppercase text-zinc-400">Plan & Planted-Bug Mutation Proof</h2>
+              <h2 className="text-xs font-bold uppercase text-zinc-400">Plan Scope & Mutation Findings</h2>
               {detailQ.data?.plan ? (
                 <div className="space-y-2 text-xs">
                   <div className="rounded-lg bg-[#191e2e] border border-[#272f45] p-3">
@@ -193,18 +252,27 @@ export function CockpitApp() {
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#07090e] border border-[#272f45] p-3 font-mono text-[11px] space-y-1">
-                    <div className="text-zinc-400"># Allowed files (host-enforced):</div>
+                    <div className="text-zinc-400"># Host-enforced allowed_files:</div>
                     {detailQ.data.plan.payload.allowed_files.map((f) => (
                       <div key={f} className="text-emerald-300">+ {f}</div>
                     ))}
                   </div>
+                  {detailQ.data.review_cards[0] && (
+                    <div className="rounded-lg bg-[#07090e] border border-amber-500/40 p-3 font-mono text-[11px] space-y-1">
+                      <div className="text-amber-300">
+                        # Planted-Bug Status: {detailQ.data.review_cards[0].payload.mutation_status}
+                      </div>
+                      {detailQ.data.review_cards[0].payload.test_quality.findings.map((msg, i) => (
+                        <div key={i} className="text-rose-300">! {msg}</div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div className="text-xs text-zinc-500">Select a task to inspect its Plan & Planted-Bug proof.</div>
+                <div className="text-xs text-zinc-500">Select a task to inspect its Plan & Mutation status.</div>
               )}
             </div>
 
-            {/* Pane 3: 3-Axis Review Card & 1-Click Actions */}
             <div className="lg:col-span-4 rounded-xl border border-[#272f45] bg-[#121520] p-4 space-y-3">
               <h2 className="text-xs font-bold uppercase text-zinc-400">3-Axis Disprove-Done Card & Actions</h2>
               {detailQ.data?.review_cards[0] ? (
@@ -238,7 +306,7 @@ export function CockpitApp() {
 
               {detailQ.data && (
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-[#272f45]">
-                  {detailQ.data.plan && !detailQ.data.plan.approved && (
+                  {detailQ.data.plan && !detailQ.data.plan.approved && detailQ.data.task.column_name === "needs_you" && (
                     <button
                       onClick={() =>
                         approvePlanM.mutate({
@@ -264,18 +332,22 @@ export function CockpitApp() {
                       Approve Exact Head
                     </button>
                   )}
-                  <button
-                    onClick={() => keepOrDeleteM.mutate({ id: detailQ.data.task.task_id, decision: "done" })}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold hover:bg-emerald-500"
-                  >
-                    Keep (Done)
-                  </button>
-                  <button
-                    onClick={() => keepOrDeleteM.mutate({ id: detailQ.data.task.task_id, decision: "canceled" })}
-                    className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold hover:bg-rose-600"
-                  >
-                    Delete (Cancel)
-                  </button>
+                  {detailQ.data.task.column_name === "ready" && detailQ.data.dsse_present && (
+                    <button
+                      onClick={() => keepOrDeleteM.mutate({ id: detailQ.data.task.task_id, decision: "done" })}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold hover:bg-emerald-500"
+                    >
+                      Keep (Done)
+                    </button>
+                  )}
+                  {detailQ.data.task.column_name !== "done" && detailQ.data.task.column_name !== "canceled" && (
+                    <button
+                      onClick={() => keepOrDeleteM.mutate({ id: detailQ.data.task.task_id, decision: "canceled" })}
+                      className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold hover:bg-rose-600"
+                    >
+                      Delete (Cancel)
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -316,7 +388,7 @@ export function CockpitApp() {
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="rounded-xl border border-[#272f45] bg-[#121520] p-4 space-y-3">
               <h2 className="text-xs font-bold uppercase text-zinc-400 flex items-center gap-1.5">
-                <Cpu className="w-4 h-4 text-blue-400" /> 5 Isolated Brokers
+                <Cpu className="w-4 h-4 text-blue-400" /> 5 Isolated Brokers & Alerts
               </h2>
               <div className="space-y-2">
                 {(healthQ.data?.brokers ?? []).map((b) => (
@@ -328,6 +400,16 @@ export function CockpitApp() {
                   </div>
                 ))}
               </div>
+              {(adminQ.data?.pending_alerts.length ?? 0) > 0 && (
+                <div className="pt-2 border-t border-[#272f45] space-y-1">
+                  <div className="text-xs font-bold text-rose-300">Pending Alerts</div>
+                  {adminQ.data!.pending_alerts.map((a) => (
+                    <div key={a.id} className="text-xs text-rose-200 font-mono">
+                      [{a.level}] {a.message}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="pt-2 border-t border-[#272f45] text-xs text-zinc-400">
                 <div className="font-semibold text-zinc-300 mb-1">DEFERRED_UNTIL_OWNER_LOCAL_OPT_IN:</div>
                 {(adminQ.data?.deferred_local_opt_in ?? []).join(" · ")}
@@ -335,7 +417,7 @@ export function CockpitApp() {
             </div>
 
             <div className="rounded-xl border border-[#272f45] bg-[#121520] p-4 space-y-3">
-              <h2 className="text-xs font-bold uppercase text-zinc-400">Worker JIT Secret Requests (TSK-477)</h2>
+              <h2 className="text-xs font-bold uppercase text-zinc-400">Worker JIT Secrets & Container Journal</h2>
               {(adminQ.data?.secret_requests ?? []).map((s) => (
                 <div key={s.request_id} className="rounded-lg bg-[#191e2e] border border-[#272f45] p-3 text-xs space-y-2">
                   <div className="flex items-center justify-between">
@@ -361,8 +443,15 @@ export function CockpitApp() {
                   )}
                 </div>
               ))}
-              {(adminQ.data?.secret_requests.length ?? 0) === 0 && (
-                <div className="text-xs text-zinc-500">No secret requests recorded.</div>
+              {(adminQ.data?.container_journal.length ?? 0) > 0 && (
+                <div className="pt-2 border-t border-[#272f45] space-y-1">
+                  <div className="text-xs font-bold text-zinc-300">Container Journal</div>
+                  {adminQ.data!.container_journal.slice(0, 8).map((c) => (
+                    <div key={c.id} className="text-[11px] font-mono text-zinc-400">
+                      {c.run_id} · {c.event}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </section>

@@ -44,6 +44,7 @@ guarded_globs:
   - "docker/**"
   - "ce4_core/**"
   - "ce4_engine/**"
+  - "ce4-ui/**"
   - ".claude/**"
   - ".codex/**"
 

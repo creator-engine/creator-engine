@@ -156,10 +156,10 @@ class MCPFrontDoor:
             mode_val = str(arguments.get("mode", "unit"))
             if mode_val not in {"unit", "e2e_compose"}:
                 return {"ok": False, "trace": telemetry_meta, "error": f"invalid sandbox mode={mode_val!r}"}
-            # Namespace run_id with instance_id + server trace prefix so seats cannot collide across runs
             raw_run_id = str(arguments["run_id"])
+            namespaced_run_id = f"{self.instance_id}-{trace_id}-{raw_run_id}"[:63]
             req = SandboxRequest(
-                run_id=raw_run_id,
+                run_id=namespaced_run_id,
                 argv=tuple(str(x) for x in arguments["argv"]),
                 rel_workdir=str(arguments.get("rel_workdir", ".")),
                 mode=mode_val,  # type: ignore[arg-type]
@@ -197,18 +197,21 @@ class MCPFrontDoor:
             action = str(arguments["action"])
             payload = dict(arguments.get("payload") or {})
             if action == "jit_secret_request":
-                effective_task = self.bound_task_id or str(payload.get("task_id", ""))
-                if self.bound_task_id is not None and payload.get("task_id") not in (None, self.bound_task_id):
+                if self.bound_task_id is None:
+                    return {"ok": False, "trace": telemetry_meta, "error": "front_door has no bound_task_id; refusing secret request"}
+                if payload.get("task_id") not in (None, self.bound_task_id):
                     return {"ok": False, "trace": telemetry_meta, "error": "cannot request secret for another task"}
                 req_id = str(payload.get("request_id") or f"sec-{uuid.uuid4().hex[:8]}")
                 rec = self.store.create_secret_request(
                     request_id=req_id,
-                    task_id=effective_task,
+                    task_id=self.bound_task_id,
                     secret_name=str(payload["secret_name"]),
                     justification=str(payload["justification"]),
                 )
                 return redact_payload({"ok": True, "trace": telemetry_meta, "secret_request": rec})
             if action == "withdraw_secret":
+                if self.bound_task_id is None:
+                    return {"ok": False, "trace": telemetry_meta, "error": "front_door has no bound_task_id; refusing withdraw"}
                 rec = self.store.resolve_secret_request(
                     str(payload["request_id"]),
                     status="withdrawn",

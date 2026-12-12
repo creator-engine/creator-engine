@@ -92,12 +92,14 @@ class ROBrainProxy:
             is_foreign = repo_val != caller_repo
             rel_path = str(r["rel_path"])
             title = str(r["title"])
+            status_val = str(r["status"])
             decision_id = str(r["decision_id"]) if r["decision_id"] is not None else None
             supersedes = str(r["supersedes"]) if r["supersedes"] is not None else None
             excerpt = str(r["excerpt"])
             if is_foreign:
                 rel_path = _frame_untrusted(rel_path, repo=repo_val, nonce=nonce) or ""
                 title = _frame_untrusted(title, repo=repo_val, nonce=nonce) or ""
+                status_val = _frame_untrusted(status_val, repo=repo_val, nonce=nonce) or ""
                 decision_id = _frame_untrusted(decision_id, repo=repo_val, nonce=nonce)
                 supersedes = _frame_untrusted(supersedes, repo=repo_val, nonce=nonce)
                 excerpt = _frame_untrusted(excerpt, repo=repo_val, nonce=nonce) or ""
@@ -107,7 +109,7 @@ class ROBrainProxy:
                     "rel_path": rel_path,
                     "decision_id": decision_id,
                     "title": title,
-                    "status": str(r["status"]),
+                    "status": status_val,
                     "supersedes": supersedes,
                     "excerpt": excerpt,
                     "cross_repo_untrusted": is_foreign,

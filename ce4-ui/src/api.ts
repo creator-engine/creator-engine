@@ -7,12 +7,25 @@ import type {
 } from "./types";
 
 const BASE = "";
+let bearerToken = "";
+
+export function setCockpitBearerToken(token: string): void {
+  bearerToken = token.trim();
+}
+
+export function getCockpitBearerToken(): string {
+  return bearerToken;
+}
 
 async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (init?.method === "POST" && bearerToken) {
+    headers["Authorization"] = `Bearer ${bearerToken}`;
+  }
+  const res = await fetch(`${BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${await res.text()}`);
   }
@@ -26,7 +39,7 @@ export const cockpitApi = {
   approvePlan: (taskId: string, planSha256: string) =>
     jsonFetch(`/api/tasks/${encodeURIComponent(taskId)}/approve-plan`, {
       method: "POST",
-      body: JSON.stringify({ plan_sha256: planSha256, approved_by: "owner" }),
+      body: JSON.stringify({ plan_sha256: planSha256 }),
     }),
   ownerApproveHead: (taskId: string, headSha: string) =>
     jsonFetch(`/api/tasks/${encodeURIComponent(taskId)}/owner-approve`, {
