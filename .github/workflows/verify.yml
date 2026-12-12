@@ -20,8 +20,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Setup Python 3.14 & sync locked dev dependencies
-        run: uv sync --locked --python 3.14 --extra dev
+      - name: Setup Python 3.14 & sync locked dependencies
+        run: uv sync --locked --python 3.14 --extra dev --extra engine
 
       - name: Docs line budget gate
         run: |
@@ -29,12 +29,12 @@ jobs:
           test "$(wc -l < STATE.md)" -le 60
 
       - name: Ruff lint
-        run: uv run ruff check ce4_core tools tests
+        run: uv run ruff check ce4_core ce4_engine tools tests
 
       - name: Type check (ty)
-        run: uv run ty check ce4_core tools/mint-broker tools/host-ops-broker
+        run: uv run ty check ce4_core ce4_engine tools/mint-broker tools/host-ops-broker
 
-      - name: Unit, Security & Live Linux SO_PEERCRED Tests
+      - name: Unit, Security, Engine E2E & Live Linux SO_PEERCRED Tests
         run: uv run pytest tests/ -q
 
       - name: Secret Scan (gitleaks)

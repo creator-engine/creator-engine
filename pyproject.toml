@@ -36,8 +36,11 @@ dev = [
   "ty>=1.0.0,<2.0.0",
 ]
 
+[project.scripts]
+ce4 = "ce4_engine.ce4_cell:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["ce4_core"]
+packages = ["ce4_core", "ce4_engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
