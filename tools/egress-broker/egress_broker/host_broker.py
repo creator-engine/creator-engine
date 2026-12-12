@@ -29,7 +29,7 @@ from egress_broker.orchestrator import (
     EgressRefused,
     contained_seat_self_push,
 )
-from creator_engine_validator.forge.github_repo_config import ForgeConfigError
+from ce4_core.forge.github_repo_config import ForgeConfigError
 
 _TOKEN_VALUE_RE = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9_.\-]{8,}|github_pat_[A-Za-z0-9_.\-]{8,}|"

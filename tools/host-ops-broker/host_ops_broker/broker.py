@@ -133,18 +133,21 @@ class HostOpsBroker:
                 "changed": False,
                 "details": {"error_class": exc.__class__.__name__, "result": "failed"},
             }
+        outcome_result = str(outcome["result"])
+        raw_details = outcome.get("details", {})
+        outcome_details = dict(raw_details) if isinstance(raw_details, dict) else {}
         try:
             evidence_ref = self._append_final(
                 request,
                 started_at=started_at,
                 target_ref=resolved["target_ref"],
                 params_redacted=request.params,
-                result=outcome["result"],
+                result=outcome_result,
                 changed=bool(outcome.get("changed", False)),
                 rate_limit_key=decision.key,
                 disabled_scope=None,
                 disabled_reason_ref=None,
-                evidence=dict(outcome.get("details", {})),
+                evidence=outcome_details,
             )
         except Exception:
             if bool(outcome.get("changed", False)):
@@ -165,10 +168,10 @@ class HostOpsBroker:
         return response_envelope(
             request.request_id,
             request.verb,
-            outcome["result"],
+            outcome_result,
             changed=bool(outcome.get("changed", False)),
             evidence_ref=evidence_ref,
-            details=dict(outcome.get("details", {})),
+            details=outcome_details,
         )
 
     def _resolve_target(self, request: RequestEnvelope) -> dict[str, str | None]:

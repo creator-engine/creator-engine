@@ -61,7 +61,7 @@ def _prepend_sys_path(path: Path) -> None:
 def _configure_stable_import_paths(repo_root: Path) -> tuple[Path, Path]:
     """Prefer the configured stable checkout over CWD or a seat checkout."""
     egress_tools = repo_root / "tools" / "egress-broker"
-    validators = repo_root / "validators"
+    validators = repo_root
     _prepend_sys_path(egress_tools)
     if validators.is_dir():
         _prepend_sys_path(validators)
@@ -74,18 +74,18 @@ _HERE = str(_EGRESS_TOOLS)
 _REPO_ROOT = str(_REPO_ROOT_PATH)
 _VALIDATORS = str(_VALIDATORS_PATH)
 
-from creator_engine_validator.forge.cred_injection_proxy import (  # noqa: E402
+from ce4_core.forge.cred_injection_proxy import (  # noqa: E402
     ContainedSeatReview,
     CredentialBinding,
     CredentialProxyRefused,
     submit_contained_seat_pr_review,
     validate_approve_authority,
 )
-from creator_engine_validator.forge.scoped_token import ScopedToken, TokenRequest  # noqa: E402
-from creator_engine_validator.forge.review_submission_receipt import (  # noqa: E402
+from ce4_core.forge.scoped_token import ScopedToken, TokenRequest  # noqa: E402
+from ce4_core.forge.review_submission_receipt import (  # noqa: E402
     ReviewSubmissionReceiptAuthority, ReviewReceiptRefused,
 )
-from creator_engine_validator.forge.reviewer_terminal import (  # noqa: E402
+from ce4_core.forge.reviewer_terminal import (  # noqa: E402
     ReviewerTerminalRefused, require_reviewed_terminal,
 )
 from egress_broker.config import BrokerConfig, BrokerConfigError, SeatAppConfig, load_broker_config  # noqa: E402
@@ -100,7 +100,7 @@ from egress_broker.minter import (  # noqa: E402
 from egress_broker.orchestrator import policy_binding_sha  # noqa: E402
 
 try:
-    from creator_engine_validator.grading_policy import RunMode as _RunMode  # noqa: E402
+    from ce4_core.grading_policy import RunMode as _RunMode  # noqa: E402
 except ImportError:
     _RunMode = None  # type: ignore[assignment,misc]
 
@@ -480,10 +480,10 @@ def _load_reviewer_authority_ref(ref: str) -> Mapping[str, Any]:
             "APPROVE refused: reviewer-authority-envelope ref is missing"
         )
     try:
-        from creator_engine_validator.checks.reviewer_authority_envelope import (
+        from ce4_core.checks.reviewer_authority_envelope import (
             validate_reviewer_authority_envelope_record,
         )
-        from creator_engine_validator.loader import load_yaml
+        from ce4_core.loader import load_yaml
     except Exception as exc:  # pragma: no cover - import/environment guard
         raise SelfReviewRefused(
             "APPROVE refused: reviewer-authority-envelope validator unavailable"

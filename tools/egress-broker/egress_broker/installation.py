@@ -20,8 +20,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-from creator_engine_validator.forge._redact import redact_gh_stderr
-from creator_engine_validator.forge.app_jwt_runner import Signer, build_app_jwt
+from ce4_core.forge._redact import redact_gh_stderr
+from ce4_core.forge.app_jwt_runner import Signer, build_app_jwt
 
 #: HTTPS transport seam: ``(method, url, headers, body) -> (status_code, response_body_text)``
 #: — identical to ``app_jwt_runner.Transport`` so the mint and discovery legs share one fake.

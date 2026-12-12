@@ -1,65 +1,15 @@
-# `.hermes/` is legacy v1 instance-local runtime/session state. The current
-# canonical instance state root is `.ce/state/` (also ignored below). Keep the
-# legacy ignore for existing installs; do not commit live instance state upstream.
-.hermes/
 __pycache__/
-*.pyc
-*.pyo
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.egg-info/
-# validators/build/ is created transiently by python-build during wheel bakes and
-# local test runs; it is never tracked and must not be committed.
-validators/build/
+*.py[cod]
+*$py.class
 .venv/
-
-# Claude Code local settings override (CC-G-C / D4). A gitignored local-override
-# source must never be committed: it could silently weaken or disable the
-# committed Ring 1 hook-pack. Governed launches also pin `--setting-sources
-# project` to exclude `local`. See docs/operations/CLAUDE_CODE_HOOK_PACK.md.
-.claude/settings.local.json
-
-# G2.003.1 CE-event runtime instance state. `.ce/ce-events/spool/` is the
-# local, generated append-only CE-event chain zone the `ce event` runtime writes
-# (head manifests + per-block files). It is instance-local runtime state, never
-# tracked. This is a minimal, additive instance-zone line: do NOT wholesale-
-# ignore `.ce/` — governance subtrees under `.ce/` must remain trackable.
-.ce/ce-events/spool/
-
-# G2.004.1 PCL runtime cache. `.ce/pcl/records/` is the per-repo authoritative,
-# tracked-or-synced coordination ledger (NOT ignored) the `ce pcl` runtime writes;
-# `.ce/pcl/cache/` holds only rebuildable index/merge projections and is
-# instance-local, never tracked. Additive instance-zone line only.
-.ce/pcl/cache/
-
-# G2.005.1 connector read-only runtime cache. `.ce/connector/cache/` holds only
-# rebuildable read-receipts the `ce connector` runtime writes; it is instance-local,
-# never tracked, and never carries a credential value. Additive instance-zone line.
-.ce/connector/cache/
-
-# G-7 v3 work-driving local state. `.ce/state/` is the neutral, CE-namespaced v3
-# instance-local state root (`_versions.V3_LOCAL_STATE_ROOT`) the `cev3` CLI writes
-# Scope artifacts under — instance-local runtime state, never tracked. Additive
-# instance-zone line only: do NOT wholesale-ignore `.ce/` (governance subtrees
-# under `.ce/` must remain trackable).
-.ce/state/
-
-# Instance-local governed-execution working zones. CE gate execution provisions
-# per-gate git worktrees and per-PR reviewer-seat clones INSIDE the repo dir
-# (`ce-worktrees/<gate>/`, `ce-review-venues/pr<N>-<ts>/`). These are separate
-# working trees / clones — never content of the canonical tree — so they MUST NOT
-# be tracked or appear as untracked pollution on other branches. Additive
-# instance-zone lines only.
-/ce-worktrees/
-/ce-review-venues/
-
-# ce-369: generated from private ce-ops identity registry where available.
-/validators/creator_engine_validator/data/identity_denylist.generated.yaml
-
-# Repo-root scratch and operator drop zone. Local-only working material that
-# must never enter the canonical tree; without this rule `git add -A` would
-# stage whatever is left there. Anchored to the repo root so nested, legitimate
-# `tmp/` directories elsewhere in the tree are unaffected.
-# Additive instance-zone line only.
-/tmp/
+.pytest_cache/
+.ruff_cache/
+.ce4/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+ce4-ui/node_modules/
+ce4-ui/dist/
+.env
+*.pem
+*.key

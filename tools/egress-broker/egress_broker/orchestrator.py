@@ -25,19 +25,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlencode
 
-from creator_engine_validator.checks.path_manifest_fidelity import branch_slug
-from creator_engine_validator.forge._redact import redact_gh_stderr
-from creator_engine_validator.forge.change_push import PushRefused
-from creator_engine_validator.forge.credential_runner import authenticated_gh_runner
-from creator_engine_validator.forge.scoped_token import ScopedToken, revoke_scoped_token
-from creator_engine_validator.pr_preflight import DECLARED_WORK_CLASS_PATTERN, WORK_CLASSES
-from creator_engine_validator.work_sizing import normalize_work_class
+from ce4_core.checks.path_manifest_fidelity import branch_slug
+from ce4_core.forge._redact import redact_gh_stderr
+from ce4_core.forge.change_push import PushRefused
+from ce4_core.forge.credential_runner import authenticated_gh_runner
+from ce4_core.forge.scoped_token import ScopedToken, revoke_scoped_token
+from ce4_core.work_sizing import DECLARED_WORK_CLASS_PATTERN, WORK_CLASSES, normalize_work_class
 from egress_broker.audit import append_audit, count_recent_pushes
 from egress_broker.commit_facts import CommitFactsError, read_commit_facts
 from egress_broker.config import BrokerConfig, BrokerConfigError, SeatAppConfig
@@ -518,7 +516,7 @@ def courier(
 
 def _default_push(repo: str, branch: str, repo_path: str, token: ScopedToken, git_spawn) -> dict:
     """Default push leg — the frozen ``forge.change_push`` (never force, fast-forward only)."""
-    from creator_engine_validator.forge.change_push import push_change
+    from ce4_core.forge.change_push import push_change
 
     result = push_change(repo, branch, source_dir=repo_path, token=token, apply=True, spawn=git_spawn)
     return result.to_dict()

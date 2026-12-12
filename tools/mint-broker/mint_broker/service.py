@@ -35,9 +35,9 @@ from collections.abc import Callable, Mapping
 from threading import Lock
 from typing import Any
 
-from creator_engine_validator.forge.app_jwt_runner import Signer, app_jwt_gh_runner
-from creator_engine_validator.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
-from creator_engine_validator.forge.scoped_token import (
+from ce4_core.forge.app_jwt_runner import Signer, app_jwt_gh_runner
+from ce4_core.forge.github_repo_config import ForgeConfigError, ForgeConfigRefused
+from ce4_core.forge.scoped_token import (
     TokenMintRefused,
     TokenRequest,
     mint_scoped_token,
@@ -151,6 +151,8 @@ def handle_token_request(
     # 1. shape validation (a malformed request never reaches binding or mint) ----------------
     if not _REPO_RE.match(repo):
         return _deny(config, status=400, reason="bad_repo", repo=repo, installation_id=None)
+    if raw_iid is None or isinstance(raw_iid, bool):
+        return _deny(config, status=400, reason="bad_installation_id", repo=repo, installation_id=None)
     try:
         installation_id = int(raw_iid)
     except (TypeError, ValueError):

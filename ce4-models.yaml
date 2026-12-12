@@ -1,0 +1,24 @@
+# Unguarded declarative model routing table ONLY.
+# Hard-stop security invariants (cross-family enforcement, canonical model_family
+# derivation, no silent Profile C -> A failover, review cycle caps, and Ring-0
+# launch flags) are locked in guarded ce4_core/launch_invariants.py.
+version: 1
+
+defaults:
+  metered_api_task_budget_usd: 2.50
+
+roles:
+  builder:
+    provider: antigravity
+    model: gemini-4-neon
+    profile: C
+  critic:
+    provider: claudeAgent_claude_2
+    model: claude-fable-5-2
+    profile: C
+    fallback_models:
+      - claude-opus-5-5
+  prover:
+    provider: antigravity
+    model: gemini-4-neon
+    profile: C

@@ -1,2 +1,0 @@
-"""Rented-surface inspection helpers."""
-
