@@ -358,6 +358,23 @@ class StateStore:
                 task_id,
                 {"from": current, "to": target_column, "needs_you_reason": ny_reason},
             )
+            # TSK-477: Automatically withdraw ALL pending & granted JIT secret requests on terminal transition!
+            if target_column in {"done", "canceled"}:
+                cur_sec = conn.execute(
+                    """
+                    UPDATE secret_requests
+                    SET status = 'withdrawn', resolved_at = ?
+                    WHERE task_id = ? AND status IN ('pending', 'granted')
+                    """,
+                    (now, task_id),
+                )
+                if cur_sec.rowcount > 0:
+                    self._emit_event(
+                        conn,
+                        "secrets_auto_withdrawn",
+                        task_id,
+                        {"count": cur_sec.rowcount, "terminal_column": target_column},
+                    )
             updated = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
             assert updated is not None
             return self._row_to_task(updated)
@@ -585,14 +602,32 @@ class StateStore:
             self._emit_event(conn, "secret_requested", task_id, {"request_id": request_id, "secret_name": secret_name})
         return self.get_secret_request(request_id)
 
-    def resolve_secret_request(self, request_id: str, *, status: str) -> dict[str, Any]:
+    def resolve_secret_request(
+        self,
+        request_id: str,
+        *,
+        status: str,
+        expected_task_id: str | None = None,
+        require_current_status: frozenset[str] | None = None,
+    ) -> dict[str, Any]:
         if status not in {"granted", "denied", "withdrawn"}:
             raise ValueError(f"invalid secret request resolution status={status!r}")
         now = _utc_now()
         with self._tx(write=True) as conn:
-            row = conn.execute("SELECT task_id FROM secret_requests WHERE request_id = ?", (request_id,)).fetchone()
+            row = conn.execute(
+                "SELECT task_id, status FROM secret_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
             if row is None:
                 raise KeyError(f"unknown secret request_id={request_id!r}")
+            if expected_task_id is not None and str(row["task_id"]) != expected_task_id:
+                raise PermissionError(
+                    f"secret request {request_id!r} belongs to another task, not {expected_task_id!r}"
+                )
+            if require_current_status is not None and str(row["status"]) not in require_current_status:
+                raise StateTransitionError(
+                    f"cannot transition secret request {request_id!r} from {row['status']!r} to {status!r}"
+                )
             conn.execute(
                 "UPDATE secret_requests SET status = ?, resolved_at = ? WHERE request_id = ?",
                 (status, now, request_id),

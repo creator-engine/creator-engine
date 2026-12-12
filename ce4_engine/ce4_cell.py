@@ -171,6 +171,7 @@ class CE4Cell:
                 needs_you_reason="plan_ready_for_review",
                 needs_you_payload={
                     "plan_sha256": plan.plan_sha256,
+                    "allowed_files": list(plan.allowed_files),
                     "blast_radius_summary": plan.blast_radius_summary,
                     "recommended_pick": plan.recommended_pick,
                     "lane": lane_dec.lane,

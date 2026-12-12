@@ -1,4 +1,4 @@
-"""Shared repo-relative path normalization and recursive glob matching (Python 3.14)."""
+"""Shared repo-relative path normalization, recursive glob matching, and allowlisted env."""
 
 from __future__ import annotations
 
@@ -6,8 +6,31 @@ import os
 from pathlib import PurePosixPath
 import posixpath
 import re
+from typing import Final
 
-HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+HEX40_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$")
+
+# Strict allowlist of non-secret host env vars passed to sandboxed / prover / compose children
+ALLOWED_CHILD_ENV_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "USER",
+        "LOGNAME",
+        "VIRTUAL_ENV",
+        "PYTHONPATH",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+    }
+)
 
 
 class PathValidationError(ValueError):
@@ -24,10 +47,12 @@ def require_hex40_sha(sha: str, *, label: str = "sha") -> str:
 def normalize_repo_relpath(raw_path: str) -> str:
     """Normalize a repo-relative POSIX path without stripping leading dots from dotfiles.
 
-    Rejects empty paths, NUL bytes, absolute paths, drive letters, and `..` traversal.
+    Rejects empty paths, control chars, quotes, absolute paths, drive letters, and `..` traversal.
     """
-    if not isinstance(raw_path, str) or "\x00" in raw_path:
-        raise PathValidationError(f"invalid path: {raw_path!r}")
+    if not isinstance(raw_path, str):
+        raise PathValidationError(f"invalid path type: {type(raw_path).__name__}")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path) or '"' in raw_path or "'" in raw_path:
+        raise PathValidationError(f"forbidden control char or quote in path: {raw_path!r}")
     s = raw_path.strip().replace("\\", "/")
     while s.startswith("./"):
         s = s[2:]
@@ -55,11 +80,9 @@ def matches_glob(rel_path: str, pattern: str) -> bool:
     if "/" not in pat_lower:
         return "/" not in norm and p_lower.full_match(pat_lower)
 
-    # Full recursive match (supports tools/*broker*/**, .github/**, **/conftest.py, etc.)
     if p_lower.full_match(pat_lower):
         return True
 
-    # Also match nested critical directories when pattern is "auth/**" -> "**/auth/**"
     if not pat_lower.startswith("**/") and pat_lower.endswith("/**") and pat_lower.count("/") == 1:
         if p_lower.full_match(f"**/{pat_lower}"):
             return True
@@ -68,14 +91,7 @@ def matches_glob(rel_path: str, pattern: str) -> bool:
 
 
 def scrubbed_subprocess_env() -> dict[str, str]:
-    """Build a child env stripped of FORBIDDEN_SEAT_ENV_KEYS with PYTHONDONTWRITEBYTECODE=1."""
-    from ce4_core.launch_invariants import FORBIDDEN_SEAT_ENV_KEYS
-
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in FORBIDDEN_SEAT_ENV_KEYS
-        and not k.upper().endswith(("_PEM", "_PRIVATE_KEY", "_API_KEY", "_TOKEN"))
-    }
+    """Build a strictly allowlisted child env (drops all secrets: AWS, DB, Stripe, SSH, GH, API keys)."""
+    env = {k: v for k, v in os.environ.items() if k in ALLOWED_CHILD_ENV_KEYS}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env

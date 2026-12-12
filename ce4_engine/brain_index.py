@@ -1,12 +1,10 @@
 """Broker 5 (Indexer): Deterministic SQLite FTS5 Brain + Atomic Decision Files.
 
-Design (Blueprint §2.2, §5.5, §7.4):
-- Zero LLM write-time extraction (never blocks in `Needs you`, <1ms, 100% Top-1 exact-ID recall).
-- Indexes markdown docs & atomic `decisions/YYYY-MM-DD-slug.md` files with YAML frontmatter
-  (`id`, `date`, `valid_from`, `status`, `supersedes`).
-- Startup `reconcile()`: deterministically adds, updates, AND deletes removed files/chunks!
-- Atomic decision writer (`write_atomic_decision`): writes a new per-decision file in `decisions/`
-  (NEVER modifies a shared append-only Git file on merge -> eliminates Rebase Hell!).
+Hardened against R1 P1/P2 findings:
+- Skips ALL symlinks and enforces `path.resolve().is_relative_to(root)` (prevents Lane-0 symlink exfil!).
+- Catches `yaml.YAMLError` per file so one malformed markdown file NEVER poisons or aborts reconcile.
+- Restricts `supersedes:` authority strictly to `decisions/*.md` (never `docs/*.md`), supports scalar or list.
+- `write_atomic_decision` validates `YYYY-MM-DD`, uses `O_CREAT | O_EXCL` atomic create, writes LF only.
 """
 
 from __future__ import annotations
@@ -14,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import hashlib
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -22,6 +21,7 @@ from typing import Any
 import yaml
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,64}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 @dataclass(frozen=True)
@@ -30,18 +30,32 @@ class ReconcileStats:
     updated: int
     deleted: int
     superseded_ids: tuple[str, ...]
+    skipped_unsafe: int = 0
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    if not text.startswith("---\n"):
-        return {}, text
-    end = text.find("\n---\n", 4)
+    normalized = text.replace("\r\n", "\n")
+    if not normalized.startswith("---\n"):
+        return {}, normalized
+    end = normalized.find("\n---\n", 4)
     if end == -1:
-        return {}, text
-    raw_fm = text[4:end]
-    body = text[end + 5 :]
-    parsed = yaml.safe_load(raw_fm)
+        return {}, normalized
+    raw_fm = normalized[4:end]
+    body = normalized[end + 5 :]
+    try:
+        parsed = yaml.safe_load(raw_fm)
+    except yaml.YAMLError:
+        return {}, body
     return (parsed if isinstance(parsed, dict) else {}), body
+
+
+def _extract_supersedes_ids(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    s = str(raw).strip()
+    return [s] if s and s.lower() != "none" else []
 
 
 def write_atomic_decision(
@@ -53,17 +67,20 @@ def write_atomic_decision(
     body_markdown: str,
     commit_sha: str,
     decision_date: str | None = None,
-    supersedes: str | None = None,
+    supersedes: str | list[str] | None = None,
 ) -> Path:
-    """Write an atomic `decisions/YYYY-MM-DD-slug.md` file (fails if already exists)."""
+    """Atomically create `decisions/YYYY-MM-DD-slug.md` via O_CREAT|O_EXCL with LF line endings."""
     if not _SLUG_RE.match(slug):
         raise ValueError(f"invalid decision slug {slug!r}; must match [a-z0-9-]+")
     day = decision_date or date.today().isoformat()
-    decisions_dir = Path(repo_root).resolve() / "decisions"
+    if not _DATE_RE.match(day):
+        raise ValueError(f"decision_date must match YYYY-MM-DD, got {day!r}")
+    decisions_dir = (Path(repo_root).resolve() / "decisions").resolve()
     decisions_dir.mkdir(parents=True, exist_ok=True)
-    target = decisions_dir / f"{day}-{slug}.md"
-    if target.exists():
-        raise FileExistsError(f"atomic decision file already exists: {target}")
+    target = (decisions_dir / f"{day}-{slug}.md").resolve()
+    if not target.is_relative_to(decisions_dir):
+        raise ValueError("decision target escaped decisions/ directory")
+
     fm = {
         "id": decision_id,
         "title": title,
@@ -74,12 +91,20 @@ def write_atomic_decision(
         "supersedes": supersedes,
     }
     content = "---\n" + yaml.safe_dump(fm, sort_keys=False).strip() + "\n---\n\n" + body_markdown.strip() + "\n"
-    target.write_text(content, encoding="utf-8")
+    data = content.replace("\r\n", "\n").encode("utf-8")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY  # type: ignore[attr-defined]
+    fd = os.open(str(target), flags, 0o644)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
     return target
 
 
 class BrainIndex:
-    """Deterministic SQLite FTS5 index with per-repo scoping and startup reconcile."""
+    """Deterministic SQLite FTS5 index with per-repo scoping, symlink protection, and reconcile."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -127,27 +152,52 @@ class BrainIndex:
         """Deterministically sync disk markdown + atomic decisions into SQLite FTS5 (add/update/delete)."""
         root = Path(repo_root).resolve()
         candidates: list[Path] = []
+        skipped_unsafe = 0
+
+        def _is_safe_regular_file(p: Path) -> bool:
+            if p.is_symlink():
+                return False
+            try:
+                resolved = p.resolve()
+                return resolved.is_file() and resolved.is_relative_to(root)
+            except OSError:
+                return False
+
         for top in ("AGENTS.md", "STATE.md", "DECISIONS.md", "README.md"):
             p = root / top
-            if p.is_file():
-                candidates.append(p)
+            if p.exists() or p.is_symlink():
+                if _is_safe_regular_file(p):
+                    candidates.append(p)
+                else:
+                    skipped_unsafe += 1
         for sub in ("decisions", "docs"):
             d = root / sub
+            if d.is_symlink():
+                skipped_unsafe += 1
+                continue
             if d.is_dir():
-                candidates.extend(sorted(d.rglob("*.md")))
+                for p in sorted(d.rglob("*.md")):
+                    if _is_safe_regular_file(p):
+                        candidates.append(p)
+                    else:
+                        skipped_unsafe += 1
 
         disk_docs: dict[str, dict[str, Any]] = {}
         superseded_ids: set[str] = set()
         for path in candidates:
             rel = str(path.relative_to(root)).replace("\\", "/")
-            raw = path.read_text(encoding="utf-8")
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except OSError:
+                skipped_unsafe += 1
+                continue
             fm, body = _parse_frontmatter(raw)
-            decision_id = str(fm.get("id")) if fm.get("id") else None
-            supersedes = str(fm.get("supersedes")) if fm.get("supersedes") else None
-            if supersedes:
-                superseded_ids.add(supersedes)
+            is_decision_file = rel.startswith("decisions/")
+            decision_id = str(fm.get("id")) if (is_decision_file and fm.get("id")) else None
+            sup_list = _extract_supersedes_ids(fm.get("supersedes")) if is_decision_file else []
+            superseded_ids.update(sup_list)
             title = str(fm.get("title") or rel)
-            status = str(fm.get("status") or "active")
+            status = str(fm.get("status") or "active") if is_decision_file else "active"
             digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
             doc_key = f"{repo_name}::{rel}"
             disk_docs[doc_key] = {
@@ -157,12 +207,11 @@ class BrainIndex:
                 "decision_id": decision_id,
                 "title": title,
                 "status": status,
-                "supersedes": supersedes,
+                "supersedes": ",".join(sup_list) if sup_list else None,
                 "content_sha256": digest,
                 "content": body.strip() or raw.strip(),
             }
 
-        # Apply supersedes status deterministically across atomic decision files
         for doc in disk_docs.values():
             if doc["decision_id"] and doc["decision_id"] in superseded_ids:
                 doc["status"] = "superseded"
@@ -176,13 +225,11 @@ class BrainIndex:
             ).fetchall()
             existing = {str(r["doc_key"]): (str(r["content_sha256"]), str(r["status"])) for r in existing_rows}
 
-            # Delete chunks/docs removed from disk
             for gone_key in set(existing) - set(disk_docs):
                 conn.execute("DELETE FROM brain_docs WHERE doc_key = ?", (gone_key,))
                 conn.execute("DELETE FROM brain_fts WHERE doc_key = ?", (gone_key,))
                 deleted += 1
 
-            # Add or update changed docs
             for key, doc in disk_docs.items():
                 prev = existing.get(key)
                 if prev is None:
@@ -230,4 +277,5 @@ class BrainIndex:
             updated=updated,
             deleted=deleted,
             superseded_ids=tuple(sorted(superseded_ids)),
+            skipped_unsafe=skipped_unsafe,
         )

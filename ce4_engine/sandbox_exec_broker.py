@@ -1,21 +1,19 @@
 """Broker 4: Sandbox Execution Broker (`sandbox-exec-broker`).
 
-Honest trust boundary (Blueprint §7.3):
-- Profile C (`--disallowedTools` on host) is an ACCIDENT SHIELD for trusted code only,
-  NOT kernel containment against hostile code. Hostile code or Prod secrets require
-  dedicated UID + KVM/microVM (Tier 2).
-- Accepts ONLY structured `argv` + validated `rel_workdir` (NEVER shell strings).
-- Unit mode: `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true`
-  with TCB paths (`.git`, `.claude`, `.codex`, `.ce4/state`) masked/RO and `ce4.run_id` label.
-- E2E/DB mode: host-owned Compose template with `internal: true`, ZERO host ports,
-  pre-baked offline image (`--pull=never`), and guaranteed `compose down -v --remove-orphans`.
-- Wraps Profile C builder invocations with `systemd-run --user --scope` when available.
-- Provides startup orphan reaper (`reap_orphan_sandboxes`) without ever wiping `/tmp` sockets.
+Hardened against R1 P1/P2 findings:
+- Strict allowlist `ALLOWED_SANDBOX_BINARIES` (replaces porous denylist!).
+- Strict `mode in {"unit", "e2e_compose"}` validation (no silent fallthrough!).
+- Leading-dash-safe `DIGEST_IMAGE_RE` (`^[a-z0-9]...`).
+- Case-insensitive TCB path guard + `.git` file-vs-dir safe masking (`/dev/null:ro` for file, tmpfs for dir).
+- Escapes `$` -> `$$` in Compose YAML strings so Compose NEVER interpolates host env vars!
+- Adds `pids_limit: 128`, `mem_limit: "512m"`, bounded output truncation (`MAX_OUTPUT_BYTES`),
+  instance-scoped labels (`ce4.instance_id`), and timeouts on all reaper/cleanup calls.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -34,15 +32,19 @@ TRUST_BOUNDARY_STATEMENT: Final[str] = (
 )
 
 RUN_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
-DIGEST_IMAGE_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9._/-]+(?:@sha256:[0-9a-f]{64}|:ce4-offline-local)$")
-FORBIDDEN_BINARIES: Final[frozenset[str]] = frozenset(
-    {"sh", "bash", "zsh", "dash", "fish", "csh", "ksh", "su", "sudo", "docker", "podman", "kubectl", "curl", "wget", "ssh", "nc", "ncat"}
+DIGEST_IMAGE_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[a-z0-9][a-z0-9._/-]*(?:@sha256:[0-9a-f]{64}|:ce4-offline-local)$"
 )
+ALLOWED_SANDBOX_BINARIES: Final[frozenset[str]] = frozenset(
+    {"pytest", "python", "python3", "ruff", "ty", "uv", "node", "npm", "vitest", "go", "cargo"}
+)
+VALID_MODES: Final[frozenset[str]] = frozenset({"unit", "e2e_compose"})
 MASKED_TCB_RELPATHS: Final[tuple[str, ...]] = (".git", ".claude", ".codex", ".ce4")
+MAX_OUTPUT_BYTES: Final[int] = 262_144
 
 
 class SandboxExecRefused(ValueError):
-    """Raised when a sandbox execution request violates argv, path, image, or TCB rules."""
+    """Raised when a sandbox execution request violates argv, mode, path, image, or TCB rules."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class SandboxRequest:
     image_ref: str = "ce4-sandbox:ce4-offline-local"
     timeout_seconds: float = 60.0
     task_id: str | None = None
+    instance_id: str = "default"
 
 
 @dataclass(frozen=True)
@@ -67,15 +70,32 @@ class SandboxResult:
     trust_tier: str
 
 
+def _escape_compose_dollar(val: str) -> str:
+    return val.replace("$", "$$")
+
+
+def _truncate_output(text: str) -> str:
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= MAX_OUTPUT_BYTES:
+        return text
+    return raw[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace") + "\n...[TRUNCATED]"
+
+
 def validate_sandbox_request(req: SandboxRequest) -> str:
-    """Validate run_id, argv, image_ref, and rel_workdir fail-closed."""
+    """Validate run_id, mode, argv allowlist, image_ref, and case-insensitive rel_workdir fail-closed."""
     if not RUN_ID_RE.match(req.run_id):
         raise SandboxExecRefused(f"invalid run_id={req.run_id!r}")
+    if not RUN_ID_RE.match(req.instance_id):
+        raise SandboxExecRefused(f"invalid instance_id={req.instance_id!r}")
+    if req.mode not in VALID_MODES:
+        raise SandboxExecRefused(f"invalid sandbox mode={req.mode!r}; must be one of {sorted(VALID_MODES)}")
     if not req.argv or any(not isinstance(a, str) or "\x00" in a for a in req.argv):
         raise SandboxExecRefused("argv must be a non-empty tuple of clean strings")
     binary = Path(req.argv[0]).name.lower()
-    if binary in FORBIDDEN_BINARIES:
-        raise SandboxExecRefused(f"forbidden shell/network/container binary in sandbox argv: {binary!r}")
+    if binary not in ALLOWED_SANDBOX_BINARIES:
+        raise SandboxExecRefused(
+            f"binary {binary!r} not in ALLOWED_SANDBOX_BINARIES={sorted(ALLOWED_SANDBOX_BINARIES)}"
+        )
     if not DIGEST_IMAGE_RE.match(req.image_ref):
         raise SandboxExecRefused(
             f"image_ref must be digest-pinned (@sha256:...) or pre-baked ':ce4-offline-local', got {req.image_ref!r}"
@@ -83,8 +103,9 @@ def validate_sandbox_request(req: SandboxRequest) -> str:
     if req.rel_workdir.strip() in {"", "."}:
         return "."
     norm_wd = normalize_repo_relpath(req.rel_workdir)
+    norm_low = norm_wd.lower()
     for masked in MASKED_TCB_RELPATHS:
-        if norm_wd == masked or norm_wd.startswith(masked + "/"):
+        if norm_low == masked or norm_low.startswith(masked + "/"):
             raise SandboxExecRefused(f"rel_workdir cannot target masked TCB path {masked!r}")
     return norm_wd
 
@@ -114,16 +135,21 @@ def build_unit_docker_argv(
         "--label",
         f"ce4.run_id={req.run_id}",
         "--label",
+        f"ce4.instance_id={req.instance_id}",
+        "--label",
         "ce4.managed=true",
         "-e",
         "PYTHONDONTWRITEBYTECODE=1",
         "-v",
         f"{repo}:/workspace:ro",
     ]
-    # Mask TCB directories inside container with empty read-only tmpfs mounts so secrets/hooks/git are invisible
     for masked in MASKED_TCB_RELPATHS:
-        if (repo / masked).exists():
+        p = repo / masked
+        if p.is_dir():
             cmd.extend(["--tmpfs", f"/workspace/{masked}:ro,noexec,nosuid,size=1m"])
+        elif p.is_file():
+            # Git worktrees use a `.git` file: mask file with /dev/null:ro
+            cmd.extend(["-v", f"/dev/null:/workspace/{masked}:ro"])
     cmd.extend(["-w", container_wd, req.image_ref, *req.argv])
     return cmd
 
@@ -133,14 +159,18 @@ def render_internal_compose_yaml(
     *,
     host_repo_root: str | Path,
 ) -> dict[str, Any]:
-    """Generate a host-owned Docker Compose v2 spec with internal:true and ZERO host ports."""
+    """Generate a host-owned Docker Compose v2 spec with internal:true, zero host ports, and $$ escaping."""
     norm_wd = validate_sandbox_request(req)
     repo = Path(host_repo_root).resolve()
     container_wd = "/workspace" if norm_wd == "." else f"/workspace/{norm_wd}"
+    volumes = [f"{_escape_compose_dollar(str(repo))}:/workspace:ro"]
     tmpfs_mounts = ["/tmp:rw,noexec,nosuid,size=64m"]
     for masked in MASKED_TCB_RELPATHS:
-        if (repo / masked).exists():
+        p = repo / masked
+        if p.is_dir():
             tmpfs_mounts.append(f"/workspace/{masked}:ro,noexec,nosuid,size=1m")
+        elif p.is_file():
+            volumes.append(f"/dev/null:/workspace/{masked}:ro")
     return {
         "networks": {
             "ce4_isolated": {
@@ -150,22 +180,25 @@ def render_internal_compose_yaml(
         },
         "services": {
             "sandbox": {
-                "image": req.image_ref,
+                "image": _escape_compose_dollar(req.image_ref),
                 "pull_policy": "never",
                 "read_only": True,
                 "cap_drop": ["ALL"],
                 "security_opt": ["no-new-privileges:true"],
+                "pids_limit": 128,
+                "mem_limit": "512m",
                 "networks": ["ce4_isolated"],
                 "ports": [],
-                "working_dir": container_wd,
-                "volumes": [f"{repo}:/workspace:ro"],
+                "working_dir": _escape_compose_dollar(container_wd),
+                "volumes": volumes,
                 "tmpfs": tmpfs_mounts,
                 "environment": {"PYTHONDONTWRITEBYTECODE": "1"},
                 "labels": {
-                    "ce4.run_id": req.run_id,
+                    "ce4.run_id": _escape_compose_dollar(req.run_id),
+                    "ce4.instance_id": _escape_compose_dollar(req.instance_id),
                     "ce4.managed": "true",
                 },
-                "command": list(req.argv),
+                "command": [_escape_compose_dollar(a) for a in req.argv],
             }
         },
     }
@@ -181,6 +214,7 @@ def wrap_with_systemd_user_scope(argv: list[str] | tuple[str, ...], *, unit_name
         ["systemd-run", "--user", "--scope", "--quiet", "true"],
         capture_output=True,
         text=True,
+        timeout=5,
         check=False,
     )
     if probe.returncode != 0:
@@ -188,17 +222,26 @@ def wrap_with_systemd_user_scope(argv: list[str] | tuple[str, ...], *, unit_name
     return ["systemd-run", "--user", "--scope", "--quiet", f"--unit=ce4-{unit_name}", "--", *argv]
 
 
-def reap_orphan_sandboxes(*, store: StateStore | None = None) -> list[str]:
-    """Startup orphan reaper: removes ONLY containers labeled `ce4.managed=true`.
+def reap_orphan_sandboxes(*, instance_id: str = "default", store: StateStore | None = None) -> list[str]:
+    """Instance-scoped startup orphan reaper: removes ONLY containers for `ce4.instance_id`.
 
     NEVER deletes `/tmp` blindly (preserves live AF_UNIX broker sockets).
     """
     if shutil.which("docker") is None:
         return []
     ps = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", "label=ce4.managed=true"],
+        [
+            "docker",
+            "ps",
+            "-aq",
+            "--filter",
+            "label=ce4.managed=true",
+            "--filter",
+            f"label=ce4.instance_id={instance_id}",
+        ],
         capture_output=True,
         text=True,
+        timeout=15,
         check=False,
     )
     if ps.returncode != 0:
@@ -206,7 +249,7 @@ def reap_orphan_sandboxes(*, store: StateStore | None = None) -> list[str]:
     ids = [cid.strip() for cid in ps.stdout.splitlines() if cid.strip()]
     reaped: list[str] = []
     for cid in ids:
-        rm = subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, text=True, check=False)
+        rm = subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, text=True, timeout=15, check=False)
         if rm.returncode == 0:
             reaped.append(cid)
             if store is not None:
@@ -245,19 +288,27 @@ def execute_sandbox(
                 timeout=req.timeout_seconds,
                 check=False,
             )
-            rc, out, err = proc.returncode, proc.stdout, proc.stderr
+            rc, out, err = proc.returncode, _truncate_output(proc.stdout), _truncate_output(proc.stderr)
         except subprocess.TimeoutExpired as exc:
             rc, out, err = -1, "", f"timeout after {req.timeout_seconds}s: {exc}"
         finally:
-            # Stop-line guarantee: force-remove any lingering container with this ce4.run_id
             ps = subprocess.run(
-                ["docker", "ps", "-aq", "--filter", f"label=ce4.run_id={req.run_id}"],
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"label=ce4.run_id={req.run_id}",
+                    "--filter",
+                    f"label=ce4.instance_id={req.instance_id}",
+                ],
                 capture_output=True,
                 text=True,
+                timeout=15,
                 check=False,
             )
             for cid in [x.strip() for x in ps.stdout.splitlines() if x.strip()]:
-                subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, check=False)
+                subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, timeout=15, check=False)
         if store is not None:
             store.log_container_event(
                 run_id=req.run_id,
@@ -275,9 +326,10 @@ def execute_sandbox(
             trust_tier="container_network_none",
         )
 
-    # E2E/DB mode: host-owned Compose internal:true with zero host ports + guaranteed compose down -v
+    # E2E/DB mode: host-owned Compose internal:true with unique hash project name + guaranteed compose down -v
     spec = render_internal_compose_yaml(req, host_repo_root=host_repo_root)
-    project_name = f"ce4-{re.sub(r'[^a-z0-9_-]', '', req.run_id.lower())}"
+    digest_suffix = hashlib.sha256(f"{req.instance_id}:{req.run_id}".encode("utf-8")).hexdigest()[:12]
+    project_name = f"ce4-{digest_suffix}"
     tmp_dir = Path(tempfile.mkdtemp(prefix="ce4-compose-"))
     compose_file = tmp_dir / "docker-compose.yml"
     compose_file.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
@@ -290,7 +342,7 @@ def execute_sandbox(
             timeout=req.timeout_seconds,
             check=False,
         )
-        rc, out, err = proc.returncode, proc.stdout, proc.stderr
+        rc, out, err = proc.returncode, _truncate_output(proc.stdout), _truncate_output(proc.stderr)
     except subprocess.TimeoutExpired as exc:
         rc, out, err = -1, "", f"compose timeout after {req.timeout_seconds}s: {exc}"
     finally:
@@ -298,6 +350,7 @@ def execute_sandbox(
             ["docker", "compose", "-p", project_name, "-f", str(compose_file), "down", "-v", "--remove-orphans"],
             capture_output=True,
             text=True,
+            timeout=20,
             check=False,
         )
         shutil.rmtree(tmp_dir, ignore_errors=True)

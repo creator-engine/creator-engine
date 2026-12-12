@@ -79,26 +79,24 @@ def compute_git_diff_facts(repo_path: str | Path, *, base_sha: str, head_sha: st
     if anc.returncode != 0:
         raise GuardedPolicyError(f"base_sha {base} is not an ancestor of head_sha {head}")
 
+    # Use -c core.quotePath=false and -z so non-ASCII filenames are NEVER C-quoted/mangled!
     ns = subprocess.run(
-        ["git", "-C", repo, "diff", "--name-status", "--no-renames", f"{base}..{head}"],
+        ["git", "-C", repo, "-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", f"{base}..{head}"],
         capture_output=True,
-        text=True,
         check=False,
     )
     if ns.returncode != 0:
-        raise GuardedPolicyError(f"git diff --name-status failed: {ns.stderr.strip()}")
+        raise GuardedPolicyError(f"git diff --name-status failed: {ns.stderr.decode('utf-8', errors='replace').strip()}")
 
     changed: list[str] = []
     added: list[str] = []
     mod_or_del: list[str] = []
-    for line in ns.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        status = parts[0].strip()
-        rel = normalize_repo_relpath(parts[-1])
+    tokens = [t.decode("utf-8") for t in ns.stdout.split(b"\x00") if t]
+    idx = 0
+    while idx + 1 < len(tokens):
+        status = tokens[idx].strip()
+        rel = normalize_repo_relpath(tokens[idx + 1])
+        idx += 2
         changed.append(rel)
         if status == "A":
             added.append(rel)
@@ -106,16 +104,17 @@ def compute_git_diff_facts(repo_path: str | Path, *, base_sha: str, head_sha: st
             mod_or_del.append(rel)
 
     num = subprocess.run(
-        ["git", "-C", repo, "diff", "--numstat", f"{base}..{head}"],
+        ["git", "-C", repo, "-c", "core.quotePath=false", "diff", "-z", "--numstat", f"{base}..{head}"],
         capture_output=True,
-        text=True,
         check=False,
     )
     if num.returncode != 0:
-        raise GuardedPolicyError(f"git diff --numstat failed: {num.stderr.strip()}")
+        raise GuardedPolicyError(f"git diff --numstat failed: {num.stderr.decode('utf-8', errors='replace').strip()}")
     diff_lines = 0
-    for line in num.stdout.splitlines():
-        parts = line.split("\t")
+    for entry in num.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        parts = entry.decode("utf-8", errors="replace").split("\t")
         if len(parts) >= 3:
             ins = int(parts[0]) if parts[0].isdigit() else 100
             dels = int(parts[1]) if parts[1].isdigit() else 100
