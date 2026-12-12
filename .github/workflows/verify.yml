@@ -21,7 +21,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Setup Python 3.14 & sync locked dependencies
-        run: uv sync --locked --python 3.14 --extra dev --extra engine
+        run: uv sync --locked --python 3.14 --extra dev --extra engine --extra ui-api
 
       - name: Docs budget & tree-sitter symbol check
         run: uv run python -m ce4_engine.docs_check --repo .
@@ -32,7 +32,7 @@ jobs:
       - name: Type check (ty)
         run: uv run ty check ce4_core ce4_engine tools/mint-broker tools/host-ops-broker
 
-      - name: Unit, Security, Engine E2E & Live Linux SO_PEERCRED Tests
+      - name: Unit, Security, Engine E2E, sshsig, Cockpit SSE & Live Linux SO_PEERCRED Tests
         run: uv run pytest tests/ -q
 
       - name: Secret Scan (gitleaks)
@@ -59,3 +59,25 @@ jobs:
         env:
           CE4_REQUIRE_LIVE_DOCKER: "1"
         run: uv run pytest tests/engine/test_phase2_isolation_mcp_docs_brain.py -k test_live_docker_network_none_and_compose_internal_true -v
+
+  ui-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: ce4-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ce4-ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript strict check & Vite production build
+        run: npm run build

@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ce-bg: #0a0c12;
+  --color-ce-card: #121520;
+  --color-ce-sub: #191e2e;
+  --color-ce-border: #272f45;
+}
